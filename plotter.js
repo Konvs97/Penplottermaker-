@@ -332,6 +332,10 @@
     for (const [n, v] of COLOR_NAMES) { const d = cdist(c, v); if (d < bd) { bd = d; best = n; } }
     return best;
   }
+  function parseHex(h) {
+    const m = /^#?([0-9a-f]{6})$/i.exec(h || '');
+    return m ? [0, 2, 4].map(i => parseInt(m[1].substr(i, 2), 16)) : null;
+  }
   function hex(c) { return '#' + c.map(v => Math.round(v).toString(16).padStart(2, '0')).join(''); }
 
   /**
@@ -443,7 +447,21 @@
         pens.push({ color, paths: mapToPaths(dk, w, h, mmPerPx, o, layers) });
       });
     }
-    pens.forEach(p => { p.name = colorName(p.color); p.hex = hex(p.color); });
+    // Pen colours the user picked: {from: detected colour, to: pen colour}.
+    // The area stays the same, only the pen that draws it changes. Each pick goes to the
+    // closest detected colour, so it survives small changes to the settings.
+    const picks = (o.penColors || []).slice();
+    for (const pen of pens) {
+      pen.detected = pen.color;
+      pen.detectedHex = hex(pen.color);
+      let bi = -1, bd = 70 * 70 * 9;                    // roughly 70 RGB steps away at most
+      picks.forEach((pk, i) => { const d = cdist(pk.from, pen.color); if (d < bd) { bd = d; bi = i; } });
+      if (bi >= 0) { pen.color = picks[bi].to.slice(); pen.picked = true; picks.splice(bi, 1); }
+      pen.name = colorName(pen.color); pen.hex = hex(pen.color);
+    }
+    // lightest-on-paper first, so darker ink ends on top
+    const paper = darkPaper ? [0, 0, 0] : [255, 255, 255];
+    pens.sort((a, b) => cdist(a.color, paper) - cdist(b.color, paper));
     return { pens: pens.filter(p => p.paths.length), widthMM: o.widthMM, heightMM };
   }
 
@@ -694,7 +712,7 @@
     };
   }
 
-  const api = { MACHINE, darknessFromRGBA, blur, traceContours, simplify, hatch, orderPaths, quantize, imageToPens, toGcode, fmtTime, colorName };
+  const api = { MACHINE, darknessFromRGBA, blur, traceContours, simplify, hatch, orderPaths, quantize, imageToPens, toGcode, fmtTime, colorName, parseHex };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.PenPlotter = api;
 })(typeof window !== 'undefined' ? window : globalThis);

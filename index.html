@@ -38,8 +38,14 @@
   .seg.n2 { grid-template-columns: repeat(2, 1fr); }
   .seg.n4 { grid-template-columns: repeat(4, 1fr); }
   .penlist { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; }
-  .penlist li { display: flex; align-items: center; gap: 10px; font-size: 14px; }
-  .penlist .sw { width: 22px; height: 22px; border-radius: 50%; border: 1px solid rgba(0,0,0,.2); flex: none; }
+  .penlist li { display: flex; align-items: center; gap: 8px; font-size: 14px; white-space: nowrap; }
+  .penlist small { font-size: 12px; }
+  .penlist .sw { width: 30px; height: 30px; padding: 0; border: 1px solid rgba(0,0,0,.25); border-radius: 50%; overflow: hidden; flex: none; cursor: pointer; background: none; }
+  .penlist .sw::-webkit-color-swatch-wrapper { padding: 0; }
+  .penlist .sw::-webkit-color-swatch { border: 0; border-radius: 50%; }
+  .penlist .sw::-moz-color-swatch { border: 0; border-radius: 50%; }
+  .penlist .tag { font-size: 11px; color: var(--accent); border: 1px solid currentColor; border-radius: 999px; padding: 0 6px; }
+  .linkbtn { border: 0; background: none; color: var(--accent); font: inherit; font-size: 13px; padding: 0; cursor: pointer; text-decoration: underline; margin-top: 6px; }
   .penlist small { color: var(--muted); margin-left: auto; font-variant-numeric: tabular-nums; }
   .row { display: flex; align-items: center; gap: 10px; }
   .row input[type=range] { flex: 1; accent-color: var(--accent); }
@@ -105,6 +111,8 @@
       </div>
       <div class="hint" id="pensHint"></div>
       <ul class="penlist" id="penlist"></ul>
+      <div class="hint" id="pickHint" hidden>Tap a colour dot to choose the pen that draws that part of the image.</div>
+      <button class="linkbtn" id="autoColors" hidden>Back to automatic colours</button>
     </div>
 
     <div class="step">
@@ -194,7 +202,7 @@
   };
   const machineFields = ['dotX', 'dotY', 'drawFeed', 'travelFeed', 'penUpZ', 'setupWaitS'];
 
-  const state = { img: null, src: null, rot: 0, flipX: false, flipY: false, name: 'image', mode: 'outline', paper: 'light', pens: 1, result: null };
+  const state = { penColors: [], img: null, src: null, rot: 0, flipX: false, flipY: false, name: 'image', mode: 'outline', paper: 'light', pens: 1, result: null };
   machineFields.forEach(k => { $(k).value = P.MACHINE[k]; });
 
   function machine() {
@@ -321,6 +329,17 @@
   ['width', 'detail', 'darkness', 'spacing'].forEach(id => $(id).addEventListener('input', () => { labels(); schedule(); }));
   machineFields.forEach(id => $(id).addEventListener('change', () => { clampWidth(); labels(); schedule(); }));
 
+  // ------------------------------------------------------------ pen colours
+  // 'change' fires when the picker closes, so the list is not rebuilt while it is open
+  $('penlist').addEventListener('change', e => {
+    const inp = e.target.closest('input.sw'); if (!inp) return;
+    const from = inp.dataset.from;
+    state.penColors = state.penColors.filter(pc => pc.from !== from);
+    state.penColors.push({ from, to: inp.value });
+    schedule();
+  });
+  $('autoColors').addEventListener('click', () => { state.penColors = []; schedule(); });
+
   // ------------------------------------------------------------ processing
   let timer = null;
   function schedule() {
@@ -347,6 +366,7 @@
 
     const r = P.imageToPens(rgba, w, h, {
       widthMM, mode: state.mode, paper: state.paper, pens: state.pens,
+      penColors: state.penColors.map(pc => ({ from: P.parseHex(pc.from), to: P.parseHex(pc.to) })),
       darkness: +$('darkness').value, spacing: +$('spacing').value
     });
     const g = P.toGcode(r.pens, r.widthMM, r.heightMM, machine(), state.name);
@@ -416,11 +436,16 @@
         (tooMany ? '<span class="warn">Lots of strokes. Lower Detail or raise the spacing to save time.</span>' : '');
       $('download').disabled = st.strokes === 0;
       $('penlist').innerHTML = res.pens.map((pen, i) =>
-        `<li><span class="sw" style="background:${pen.hex}"></span>Pen ${i + 1}: <b>${pen.name}</b>` +
+        `<li><input type="color" class="sw" value="${pen.hex}" data-from="${pen.detectedHex}" title="Change pen ${i + 1}'s colour">` +
+        `Pen ${i + 1}: <b>${pen.name}</b>${pen.picked ? ' <span class="tag">picked</span>' : ''}` +
         `<small>${st.perPen[i].strokes.toLocaleString()} strokes</small></li>`).join('');
+      $('pickHint').hidden = false;
+      $('autoColors').hidden = !state.penColors.length;
     } else {
       $('download').disabled = true;
       $('penlist').innerHTML = '';
+      $('pickHint').hidden = true;
+      $('autoColors').hidden = true;
     }
   }
 
