@@ -66,6 +66,24 @@
   .how { margin-top: 14px; font-size: 14px; color: var(--muted); }
   .how ol { margin: 6px 0 0 18px; padding: 0; }
   .busy { position: absolute; top: 12px; right: 14px; background: var(--ink); color: #fff; font-size: 12px; padding: 3px 8px; border-radius: 999px; display: none; }
+  #overlay { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; }
+  .viewbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; flex-wrap: wrap; }
+  .viewbar .seg { width: 220px; }
+  .viewbar .hint { margin: 0; }
+  .player { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+  .player[hidden] { display: none; }
+  .player button { width: 38px; height: 34px; border: 1px solid var(--line); background: #fff; border-radius: 8px; font-size: 15px; cursor: pointer; flex: none; }
+  .player button:hover { border-color: var(--accent); }
+  .player input { flex: 1; accent-color: var(--accent); }
+  .player output { min-width: 210px; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .player output b { color: var(--ink); }
+  .split { display: flex; height: 10px; border-radius: 5px; overflow: hidden; margin-top: 10px; background: var(--line); }
+  .split i { display: block; height: 100%; }
+  .splitkey { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 6px; font-size: 13px; color: var(--muted); }
+  .splitkey span::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 6px; vertical-align: -1px; border-radius: 2px; background: var(--c); }
+  .splitkey b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .legend .l-travel::before { height: 0; border-top: 2px dashed #e0533f; vertical-align: 3px; }
+  .legend .l-head::before { background: var(--accent); border-radius: 50%; }
   .legend { display: flex; gap: 16px; font-size: 13px; color: var(--muted); margin-top: 8px; flex-wrap: wrap; }
   .legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 6px; vertical-align: -1px; border-radius: 2px; }
   .legend .l-dot::before { background: var(--dot); border-radius: 50%; }
@@ -170,12 +188,26 @@
   </section>
 
   <section class="panel">
+    <div class="viewbar">
+      <div class="seg n2" id="view">
+        <button data-view="drawing" class="on">Drawing</button>
+        <button data-view="toolpath">Toolpath</button>
+      </div>
+      <div class="hint" id="viewHint">How the finished drawing will look.</div>
+    </div>
     <div class="stage">
       <canvas id="preview" width="1000" height="1000"></canvas>
+      <canvas id="overlay" width="1000" height="1000"></canvas>
       <div class="busy" id="busy">Working…</div>
     </div>
-    <div class="legend"><span class="l-dot">Alignment dot</span><span class="l-area">Area the pen can reach</span></div>
+    <div class="player" id="player" hidden>
+      <button id="play" title="Play the plot">▶</button>
+      <input id="scrub" type="range" min="0" max="1000" step="1" value="1000" aria-label="Plot progress">
+      <output id="clock"></output>
+    </div>
+    <div class="legend" id="legend"><span class="l-dot">Alignment dot</span><span class="l-area">Area the pen can reach</span></div>
     <div class="stats" id="stats">Choose an image to start.</div>
+    <div id="timeSplit"></div>
     <div class="how">
       <strong>At the printer</strong>
       <ol>
@@ -207,7 +239,7 @@
   const sliderFields = ['width', 'detail', 'darkness', 'spacing'];
   const DEFAULTS = { mode: 'outline', paper: 'light', pens: 1 };
 
-  const state = { penColors: [], img: null, src: null, rot: 0, flipX: false, flipY: false, name: 'image', mode: DEFAULTS.mode, paper: DEFAULTS.paper, pens: DEFAULTS.pens, result: null };
+  const state = { penColors: [], img: null, src: null, rot: 0, flipX: false, flipY: false, name: 'image', mode: DEFAULTS.mode, paper: DEFAULTS.paper, pens: DEFAULTS.pens, result: null, view: 'drawing', at: Infinity, playing: false };
   machineFields.forEach(k => { $(k).value = P.MACHINE[k]; });
 
   // ------------------------------------------------------------ remembered settings
@@ -426,12 +458,30 @@
       darkness: +$('darkness').value, spacing: +$('spacing').value
     });
     const g = P.toGcode(r.pens, r.widthMM, r.heightMM, machine(), state.name);
+    stop();
     state.result = { ...r, ...g };
+    state.at = Infinity;
     $('busy').style.display = 'none';
     draw();
   }
 
   // ------------------------------------------------------------ preview
+  const TRAVEL = '#e0533f', HEAD = '#2f5bd3';
+  const SPLIT = [
+    ['draw', 'Drawing', '#2f5bd3'], ['travel', 'Moving between lines', '#e0533f'],
+    ['lift', 'Pen up / down', '#e8a33d'], ['swap', 'Pen swaps', '#8e6fd8'], ['setup', 'Homing and setup', '#9a9a9a']
+  ];
+  let view = null;           // canvas mapping of the last full draw
+
+  // "1h 05m", "12m 30s", "40s"
+  function short(s) {
+    s = Math.max(0, Math.round(s));
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+    if (h) return `${h}h ${String(m).padStart(2, '0')}m`;
+    if (m) return `${m}m ${String(r).padStart(2, '0')}s`;
+    return `${r}s`;
+  }
+
   function draw() {
     const cv = $('preview'), ctx = cv.getContext('2d');
     const m = machine();
@@ -440,7 +490,9 @@
     const pad = 30;
     const s = Math.min((cv.width - 2 * pad) / (ax1 - ax0), (cv.width - 2 * pad) / (ay1 - ay0));
     cv.height = Math.round((ay1 - ay0) * s + 2 * pad);
+    $('overlay').height = cv.height;
     const px = x => pad + (x - ax0) * s, py = y => cv.height - pad - (y - ay0) * s;
+    view = { s, px, py, m };
 
     const paperFill = state.paper === 'dark' ? '#1f1f22' : '#fff';
     ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height);
@@ -450,7 +502,9 @@
     ctx.setLineDash([]);
 
     const res = state.result;
-    if (res && state.img) {
+    const ready = res && state.img;
+    const toolpath = ready && state.view === 'toolpath';
+    if (ready && !toolpath) {
       const X = x => m.dotX - res.widthMM + x, Y = y => m.dotY + res.heightMM - y;
       // faint original underneath
       if (state.paper === 'light') {
@@ -468,6 +522,15 @@
         }
         ctx.stroke();
       }
+    } else if (toolpath) {
+      // what is still to come, faint; then everything done by the chosen moment on top
+      const n = res.moves.length / 8;
+      ctx.globalAlpha = 0.16;
+      strokeMoves(ctx, 0, n, true);
+      ctx.globalAlpha = 1;
+      const done = doneCount(clampAt());
+      strokeMoves(ctx, 0, done, false);
+      view.done = done;
     } else {
       ctx.fillStyle = state.paper === 'dark' ? '#8a8a8a' : '#9a9a9a'; ctx.font = '22px system-ui, sans-serif'; ctx.textAlign = 'center';
       ctx.fillText('Your drawing will appear here', cv.width / 2, cv.height / 2);
@@ -478,32 +541,158 @@
     ctx.font = '16px system-ui, sans-serif'; ctx.textAlign = 'right';
     ctx.fillText(`dot X${m.dotX} Y${m.dotY}`, px(m.dotX) - 12, py(m.dotY) - 10);
 
+    $('player').hidden = !toolpath;
+    $('viewHint').textContent = state.view === 'toolpath'
+      ? 'Every move in plotting order. Dashed red lines are pen-up moves. Drag the slider or press play.'
+      : 'How the finished drawing will look.';
+    $('legend').innerHTML = '<span class="l-dot">Alignment dot</span><span class="l-area">Area the pen can reach</span>' +
+      (toolpath ? '<span class="l-travel">Pen up, moving</span><span class="l-head">Pen position</span>' : '');
+    drawHead();
+
     // stats
-    if (res && state.img) {
+    if (ready) {
       const st = res.stats;
       const tooMany = st.strokes > 6000;
+      const finish = new Date(Date.now() + st.seconds * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
       $('stats').innerHTML =
+        `<span>Estimated time <b>${short(st.seconds)}</b></span>` +
+        (st.strokes ? `<span>Done around <b>${finish}</b> if you start now</span>` : '') +
         `<span>Size <b>${res.widthMM.toFixed(0)} × ${res.heightMM.toFixed(0)} mm</b></span>` +
         `<span>Strokes <b>${st.strokes.toLocaleString()}</b></span>` +
         `<span>Ink <b>${(st.drawLen / 1000).toFixed(1)} m</b></span>` +
-        `<span>Estimated time <b>${P.fmtTime(st.seconds)}</b></span>` +
         (st.strokes === 0 ? '<span class="warn">Nothing to draw. Try Darkness + or the other paper colour.</span>' : '') +
         (res.pens.length > 1 ? `<span>Pen swaps <b>${res.pens.length - 1}</b></span>` : '') +
         (tooMany ? '<span class="warn">Lots of strokes. Lower Detail or raise the spacing to save time.</span>' : '');
+      const parts = SPLIT.filter(([k]) => st.split[k] >= 0.5);
+      $('timeSplit').innerHTML = st.strokes
+        ? '<div class="split" title="Where the time goes">' +
+          parts.map(([k, , c]) => `<i style="background:${c};width:${(st.split[k] / st.seconds * 100).toFixed(2)}%"></i>`).join('') +
+          '</div><div class="splitkey">' +
+          parts.map(([k, label, c]) => `<span style="--c:${c}">${label} <b>${short(st.split[k])}</b></span>`).join('') + '</div>'
+        : '';
       $('download').disabled = st.strokes === 0;
       $('penlist').innerHTML = res.pens.map((pen, i) =>
         `<li><input type="color" class="sw" value="${pen.hex}" data-from="${pen.detectedHex}" title="Change pen ${i + 1}'s colour">` +
         `Pen ${i + 1}: <b>${pen.name}</b>${pen.picked ? ' <span class="tag">picked</span>' : ''}` +
-        `<small>${st.perPen[i].strokes.toLocaleString()} strokes</small></li>`).join('');
+        `<small>${short(st.perPen[i].seconds)} · ${st.perPen[i].strokes.toLocaleString()} strokes</small></li>`).join('');
       $('pickHint').hidden = false;
       $('autoColors').hidden = !state.penColors.length;
     } else {
       $('download').disabled = true;
       $('penlist').innerHTML = '';
+      $('timeSplit').innerHTML = '';
       $('pickHint').hidden = true;
       $('autoColors').hidden = true;
     }
   }
+
+  // ------------------------------------------------------------ toolpath
+  // moves: [x0, y0, x1, y1, travel, pen, tStart, tEnd] per move, nozzle mm, in plotting order
+  function strokeMoves(ctx, i0, i1, ghost) {
+    const mv = state.result.moves, pens = state.result.pens, { s, px, py } = view;
+    const drawW = Math.max(1, 0.4 * s), travelW = 1.2;
+    ctx.lineJoin = ctx.lineCap = 'round';
+    let key = null;
+    const flush = () => { if (key !== null) ctx.stroke(); };
+    for (let i = i0; i < i1; i++) {
+      const o = i * 8, travel = mv[o + 4], k = travel ? -1 : mv[o + 5];
+      if (ghost && travel) continue;                 // the "still to come" layer leaves travel out
+      if (k !== key) {
+        flush(); key = k; ctx.beginPath();
+        ctx.strokeStyle = travel ? TRAVEL : (ghost ? '#808080' : pens[k].hex);
+        ctx.lineWidth = travel ? travelW : drawW;
+        ctx.globalAlpha = ghost ? 0.16 : (travel ? 0.7 : 1);
+        ctx.setLineDash(travel ? [5, 4] : []);
+      }
+      ctx.moveTo(px(mv[o]), py(mv[o + 1]));
+      ctx.lineTo(px(mv[o + 2]), py(mv[o + 3]));
+    }
+    flush();
+    ctx.globalAlpha = 1; ctx.setLineDash([]);
+  }
+  // number of moves finished by time t (binary search on tEnd)
+  function doneCount(t) {
+    const mv = state.result.moves;
+    let lo = 0, hi = mv.length / 8;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (mv[mid * 8 + 7] <= t) lo = mid + 1; else hi = mid; }
+    return lo;
+  }
+  function clampAt() { return Math.min(state.at, state.result.stats.seconds); }
+
+  // head marker + clock text, on the overlay so it can move without redrawing the picture
+  function drawHead() {
+    const ov = $('overlay'), ctx = ov.getContext('2d');
+    ctx.clearRect(0, 0, ov.width, ov.height);
+    const res = state.result;
+    if (!res || !state.img || state.view !== 'toolpath' || !view) return;
+    const st = res.stats, mv = res.moves, n = mv.length / 8, t = clampAt();
+    const i = doneCount(t);
+    let x = view.m.dotX, y = view.m.dotY, what;
+    if (i < n) {
+      const o = i * 8, t0 = mv[o + 6], t1 = mv[o + 7];
+      const f = t <= t0 ? 0 : (t - t0) / Math.max(1e-6, t1 - t0);
+      x = mv[o] + (mv[o + 2] - mv[o]) * f; y = mv[o + 1] + (mv[o + 3] - mv[o + 1]) * f;
+      const sw = st.swaps.find(w => t >= w.t0 && t < w.t1);
+      if (t < st.setupTime) what = 'Setup window';
+      else if (sw) what = `Pen swap: put in pen ${sw.pen + 1}`;
+      else what = `Pen ${mv[o + 5] + 1} ${mv[o + 4] && t > t0 ? 'moving' : 'drawing'}`;
+    } else if (n) {
+      x = mv[n * 8 - 6]; y = mv[n * 8 - 5]; what = t >= st.seconds ? 'Done' : 'Lifting the pen';
+    } else what = '';
+    if (!(i >= n && t >= st.seconds)) {
+      ctx.fillStyle = HEAD; ctx.strokeStyle = '#fff'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(view.px(x), view.py(y), 8, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    }
+    $('clock').innerHTML = `<b>${short(t)}</b> of ${short(st.seconds)} · ${what}`;
+    $('scrub').value = Math.round(t / st.seconds * 1000);
+  }
+
+  // move the time to t: draw only the new moves when going forward, else redraw
+  function seek(t) {
+    const res = state.result; if (!res) return;
+    state.at = t;
+    const done = doneCount(clampAt());
+    if (view && view.done !== undefined && done >= view.done) {
+      strokeMoves($('preview').getContext('2d'), view.done, done, false);
+      view.done = done;
+      drawHead();
+    } else draw();
+  }
+
+  $('view').addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    state.view = b.dataset.view;
+    [...$('view').children].forEach(x => x.classList.toggle('on', x === b));
+    stop(); draw();
+  });
+  $('scrub').addEventListener('input', () => {
+    stop();
+    const res = state.result; if (!res) return;
+    seek(+$('scrub').value / 1000 * res.stats.seconds);
+  });
+
+  // play the whole plot in about 20 s, skipping the setup and pen-swap waits
+  let raf = 0, lastFrame = 0;
+  function stop() { state.playing = false; cancelAnimationFrame(raf); $('play').textContent = '▶'; }
+  $('play').addEventListener('click', () => {
+    const res = state.result; if (!res) return;
+    if (state.playing) { stop(); return; }
+    if (clampAt() >= res.stats.seconds) { state.at = 0; draw(); }
+    state.playing = true; $('play').textContent = '❚❚';
+    lastFrame = performance.now();
+    const tick = now => {
+      if (!state.playing || state.result !== res) return;
+      const dt = Math.min(0.1, (now - lastFrame) / 1000); lastFrame = now;
+      const total = res.stats.seconds, mv = res.moves;
+      let t = clampAt() + dt * total / 20;
+      const i = doneCount(t);                   // jump over waits where nothing moves
+      if (i < mv.length / 8 && mv[i * 8 + 6] - t > 1) t = mv[i * 8 + 6];
+      if (t >= total) { seek(total); stop(); return; }
+      seek(t);
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+  });
 
   $('download').addEventListener('click', () => {
     if (!state.result) return;

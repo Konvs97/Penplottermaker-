@@ -19,6 +19,10 @@ Or open `index.html` in a browser with `plotter.js` next to it. Images never lea
    - **Shading** hatches dark areas, cross-hatching darker tones (photos)
    - **Both**
 5. Set the width, detail and darkness, check the preview, and click **Download G-code**.
+   Above the preview, **Toolpath** shows every move in plotting order (dashed red = pen up).
+   Drag the slider or press play to watch the plot, with the pen position and what it is doing.
+   Under the preview: the estimated plot time, when it would finish if you start now, a time
+   breakdown (drawing, moving, pen up/down, pen swaps, setup) and the time per pen.
 
 Your machine settings, pen colours and drawing options are remembered in your browser for next time
 (the image is not). **Reset to defaults** under the download button clears them.
@@ -48,6 +52,7 @@ All of these can be changed under **Machine settings**.
 
 - `index.html`: the page (UI and preview)
 - `plotter.js`: colour clustering (k-means, paper colour fixed), image to paths (marching-squares
-  outlines, hatching), path ordering, G-code writer with pen swaps. Also works in Node: `require('./plotter.js')`.
+  outlines, hatching), path ordering, G-code writer with pen swaps, time estimate and toolpath for the preview. Also works in Node: `require('./plotter.js')`.
 - `.github/workflows/pages.yml`: publishes the page to GitHub Pages on every push to `main`
   (Settings → Pages → Source: GitHub Actions).
+- `samples/`: example input images and the G-code generated from them. Not part of the deployed page.
