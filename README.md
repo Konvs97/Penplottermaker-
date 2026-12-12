@@ -52,3 +52,4 @@ All of these can be changed under **Machine settings**.
   outlines, hatching), path ordering, G-code writer with pen swaps, time estimate and toolpath for the preview. Also works in Node: `require('./plotter.js')`.
 - `.github/workflows/pages.yml`: publishes the page to GitHub Pages on every push to `main`
   (Settings → Pages → Source: GitHub Actions).
+- `samples/`: example input images and the G-code generated from them. Not part of the deployed page.
