@@ -5,7 +5,7 @@ using the same start/setup/end routine as `nyc_marathon_A1.gcode`.
 
 ## Use it
 
-**Online:** https://konvs97.github.io/penplottermaker-/ (published from `main` by GitHub Actions).
+**Online:** https://konvs97.github.io/Penplottermaker-/ (published from `main` by GitHub Actions).
 Or open `index.html` in a browser with `plotter.js` next to it. Images never leave your computer.
 
 1. Drop in an image (PNG, JPG, SVG).
