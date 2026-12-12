@@ -5,13 +5,15 @@ using the same start/setup/end routine as `nyc_marathon_A1.gcode`.
 
 ## Use it
 
-**Online:** https://konvs97.github.io/penplottermaker-/ (published from `main` by GitHub Actions).
+**Online:** https://konvs97.github.io/Penplottermaker-/ (published from `main` by GitHub Actions).
 Or open `index.html` in a browser with `plotter.js` next to it. Images never leave your computer.
 
-1. Drop in an image (PNG, JPG, SVG).
+1. Drop in an image (PNG, JPG, SVG). Use the buttons under it to rotate 90° left/right or flip it.
 2. Pick the **paper**: light (dark parts get drawn) or dark (light parts get drawn).
 3. Pick the number of **pens** (1–4). With 2+ pens the page finds that many main colours,
    shows which pen colour goes first, and puts a pen-swap window between colours.
+   Tap a pen's colour dot to choose the pen you actually have for that part of the image
+   ("Back to automatic colours" undoes it). Pens are drawn lightest first.
 4. Pick a style:
    - **Outlines** traces edges (logos, drawings, text)
    - **Shading** hatches dark areas, cross-hatching darker tones (photos)
