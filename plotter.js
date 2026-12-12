@@ -600,15 +600,26 @@
     const body = [];
     const times = [];              // cumulative seconds after each body line
     let t = setupTime, cx = m.dotX, cy = m.dotY, strokes = 0, drawLen = 0;
-    const push = (line, dt) => { t += dt || 0; body.push(line); times.push(t); };
+    // time per kind of work, for the breakdown shown before download
+    const split = { setup: setupTime, swap: 0, draw: 0, travel: 0, lift: 0 };
+    const push = (line, dt, kind) => {
+      dt = dt || 0; t += dt; body.push(line); times.push(t);
+      if (dt) split[kind || 'swap'] += dt;
+    };
+    // toolpath for the preview: [x0, y0, x1, y1, travel?1:0, pen, tStart, tEnd] per XY move (nozzle mm)
+    const moves = [];
+    const move = (x1, y1, travel, pen, dt) => { moves.push(cx, cy, x1, y1, travel ? 1 : 0, pen, t - dt, t); };
     const zt = moveTime(m.penUpZ - m.penDownZ, m.zFeed);
-    const perPen = [];
+    const perPen = [], swaps = [];
 
     pens.forEach((pen, pi) => {
       if (pi > 0) {
         // pen swap on the dot, as in the marathon file
+        const swapStart = t;
         push(`G1 Z${f2(m.penUpZ + 20)} F1200`, moveTime(20, 1200));
-        push(`G0 X${f2(m.dotX)} Y${f2(m.dotY)} F${m.travelFeed}`, moveTime(Math.hypot(m.dotX - cx, m.dotY - cy), m.travelFeed));
+        const back = moveTime(Math.hypot(m.dotX - cx, m.dotY - cy), m.travelFeed);
+        push(`G0 X${f2(m.dotX)} Y${f2(m.dotY)} F${m.travelFeed}`, back);
+        move(m.dotX, m.dotY, true, pi - 1, back);
         push(`G1 Z${f2(m.penDownZ)} F600 ; same height as the setup window: new pen just touches the dot`, moveTime(m.penUpZ + 20, 600));
         cx = m.dotX; cy = m.dotY;
         push(`; >>> PEN SWAP WINDOW (timed, the head stays on the dot): loosen pen ${pi},`);
@@ -617,7 +628,9 @@
         const win = timedWindow(m.setupWaitS);
         win.forEach((l, i) => push(l, i === win.length - 1 ? m.setupWaitS + WINDOW_EXTRA_S : 0));
         push(`G1 Z${f2(m.penUpZ)} F${m.zFeed}`, zt);
+        swaps.push({ pen: pi, t0: swapStart, t1: t });
       }
+      const penStart = t;
       let penStrokes = 0, penLen = 0, penDown = false;
       const header = body.length;
       push('');                     // replaced with the pen header below
@@ -625,11 +638,17 @@
         const sx = X(p[0][0]), sy = Y(p[0][1]);
         const gap = Math.hypot(sx - cx, sy - cy);
         if (penDown && gap <= joinTol) {
-          if (gap > 0) push(`G1 X${f2(sx)} Y${f2(sy)} F${m.drawFeed}`, moveTime(gap, m.drawFeed));
+          if (gap > 0) {
+            const dt = moveTime(gap, m.drawFeed);
+            push(`G1 X${f2(sx)} Y${f2(sy)} F${m.drawFeed}`, dt, 'draw');
+            move(sx, sy, false, pi, dt);
+          }
         } else {
-          if (penDown) push(`G1 Z${f2(m.penUpZ)} F${m.zFeed}`, zt);
-          push(`G0 X${f2(sx)} Y${f2(sy)} F${m.travelFeed}`, moveTime(gap, m.travelFeed));
-          push(`G1 Z${f2(m.penDownZ)} F${m.zFeed}`, zt);
+          if (penDown) push(`G1 Z${f2(m.penUpZ)} F${m.zFeed}`, zt, 'lift');
+          const dt = moveTime(gap, m.travelFeed);
+          push(`G0 X${f2(sx)} Y${f2(sy)} F${m.travelFeed}`, dt, 'travel');
+          if (gap > 0) move(sx, sy, true, pi, dt);
+          push(`G1 Z${f2(m.penDownZ)} F${m.zFeed}`, zt, 'lift');
           penDown = true;
           penStrokes++;
         }
@@ -638,15 +657,17 @@
           const nx = X(p[i][0]), ny = Y(p[i][1]);
           const d = Math.hypot(nx - cx, ny - cy);
           if (d < 0.01) continue;
-          push(`G1 X${f2(nx)} Y${f2(ny)} F${m.drawFeed}`, moveTime(d, m.drawFeed));
+          const dt = moveTime(d, m.drawFeed);
+          push(`G1 X${f2(nx)} Y${f2(ny)} F${m.drawFeed}`, dt, 'draw');
+          move(nx, ny, false, pi, dt);
           penLen += d;
           cx = nx; cy = ny;
         }
       }
-      if (penDown) push(`G1 Z${f2(m.penUpZ)} F${m.zFeed}`, zt);
+      if (penDown) push(`G1 Z${f2(m.penUpZ)} F${m.zFeed}`, zt, 'lift');
       body[header] = `; ---- ${penLabel(pen, pi)}: ${penStrokes} strokes`;
       strokes += penStrokes; drawLen += penLen;
-      perPen.push({ strokes: penStrokes, drawLen: penLen });
+      perPen.push({ strokes: penStrokes, drawLen: penLen, t0: penStart, t1: t, seconds: t - penStart });
     });
 
     const total = t;
@@ -708,7 +729,8 @@
     out.push('M73 P100 R0', ...END_BLOCK, '');
     return {
       gcode: out.join('\n'),
-      stats: { strokes, drawLen, seconds: total, minX, maxX, minY, maxY, lines: out.length, perPen }
+      stats: { strokes, drawLen, seconds: total, minX, maxX, minY, maxY, lines: out.length, perPen, split, swaps, setupTime },
+      moves: new Float64Array(moves)
     };
   }
 
