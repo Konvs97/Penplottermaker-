@@ -199,6 +199,7 @@
   // ---------------------------------------------------------------- hatching
   /**
    * Hatch lines over dark areas. Darker tones get more layers (cross-hatching).
+   * `allow` (optional, one byte per pixel): only pixels with a non-zero value get hatched.
    * Returns polylines in mm.
    */
   const TONE_LAYERS = [
@@ -207,13 +208,14 @@
     { angle: 0, thr: 0.66 },
     { angle: 90, thr: 0.86 }
   ];
-  function hatch(dk, w, h, mmPerPx, spacing, minLen, layers) {
+  function hatch(dk, w, h, mmPerPx, spacing, minLen, layers, allow) {
     const Wmm = w * mmPerPx, Hmm = h * mmPerPx;
     layers = layers || TONE_LAYERS;
     const step = Math.min(mmPerPx * 0.5, spacing / 3);
     const at = (xm, ym) => {
       const x = Math.floor(xm / mmPerPx), y = Math.floor(ym / mmPerPx);
       if (x < 0 || y < 0 || x >= w || y >= h) return 0;
+      if (allow && !allow[y * w + x]) return 0;
       return dk[y * w + x];
     };
     const out = [];
@@ -399,20 +401,58 @@
   // ------------------------------------------------------------ whole pipeline
   const PEN_ANGLES = [45, -45, 0, 90];
 
+  // Style per area. o.regions (optional, one byte per pixel) holds the style the user
+  // painted there: 0 = use o.mode, 1 = outlines, 2 = shading, 3 = both, 4 = nothing.
+  const REGION_MODES = [null, 'outline', 'hatch', 'both', 'none'];
+  function styleMasks(w, h, o) {
+    const n = w * h, out = new Uint8Array(n), hat = new Uint8Array(n);
+    const base = REGION_MODES.indexOf(o.mode) > 0 ? REGION_MODES.indexOf(o.mode) : 1;
+    const r = o.regions && o.regions.length === n ? o.regions : null;
+    let anyOut = false, anyHat = false;
+    for (let i = 0; i < n; i++) {
+      const m = (r && r[i]) || base;
+      if (m === 1 || m === 3) { out[i] = 1; anyOut = true; }
+      if (m === 2 || m === 3) { hat[i] = 1; anyHat = true; }
+    }
+    return { out: anyOut ? out : null, hat: anyHat ? hat : null, mixed: !!r };
+  }
+
+  /** Split a polyline (pixel units) into the runs whose points sit in allowed pixels. */
+  function clipToMask(line, allow, w, h) {
+    const pieces = [];
+    let cur = [];
+    for (const pt of line) {
+      const x = Math.min(w - 1, Math.max(0, Math.round(pt[0]))), y = Math.min(h - 1, Math.max(0, Math.round(pt[1])));
+      if (allow[y * w + x]) cur.push(pt);
+      else { if (cur.length >= 2) pieces.push(cur); cur = []; }
+    }
+    if (cur.length >= 2) pieces.push(cur);
+    // a closed outline cut once comes out as two pieces that meet at the start: join them
+    if (pieces.length >= 2 && cur.length && cur === pieces[pieces.length - 1] && pieces[0][0] === line[0]) {
+      const a = line[0], b = line[line.length - 1];
+      if (Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-6) pieces[0] = pieces.pop().concat(pieces[0].slice(1));
+    }
+    return pieces;
+  }
+
   /** Outlines and/or hatching for one darkness map. */
   function mapToPaths(dk, w, h, mmPerPx, o, hatchLayers) {
     dk = blur(dk, w, h, 1);
     let paths = [];
     const minLen = Math.max(0.6, mmPerPx * 2);
-    if (o.mode === 'outline' || o.mode === 'both') {
+    const sm = styleMasks(w, h, o);
+    if (sm.out) {
       const tol = Math.max(0.08, mmPerPx * 0.35) / mmPerPx; // in px
       for (const line of traceContours(dk, w, h, 0.5)) {
-        const s = simplify(line, tol).map(([x, y]) => [x * mmPerPx + mmPerPx / 2, y * mmPerPx + mmPerPx / 2]);
-        if (s.length >= 2 && pathLength(s) >= minLen) paths.push(s);
+        const pieces = sm.mixed ? clipToMask(line, sm.out, w, h) : [line];
+        for (const piece of pieces) {
+          const s = simplify(piece, tol).map(([x, y]) => [x * mmPerPx + mmPerPx / 2, y * mmPerPx + mmPerPx / 2]);
+          if (s.length >= 2 && pathLength(s) >= minLen) paths.push(s);
+        }
       }
     }
-    if (o.mode === 'hatch' || o.mode === 'both') {
-      paths = paths.concat(hatch(dk, w, h, mmPerPx, o.spacing || 1, minLen, hatchLayers));
+    if (sm.hat) {
+      paths = paths.concat(hatch(dk, w, h, mmPerPx, o.spacing || 1, minLen, hatchLayers, sm.mixed ? sm.hat : null));
     }
     const W = w * mmPerPx, H = h * mmPerPx;
     paths = paths.map(p => p.map(([x, y]) => [Math.min(W, Math.max(0, x)), Math.min(H, Math.max(0, y))]));
@@ -422,7 +462,9 @@
   /**
    * @param {Uint8ClampedArray} rgba  pixels already resized to w x h
    * @param {object} o  { widthMM, mode: 'outline'|'hatch'|'both', paper: 'light'|'dark',
-   *                      pens (1-4), darkness (-1..1), spacing (mm) }
+   *                      pens (1-4), darkness (-1..1), spacing (mm),
+   *                      regions (optional Uint8Array w*h: painted style per pixel, see REGION_MODES),
+   *                      penStyles (optional [{from: rgb, mode}]: style per detected colour, 2+ pens) }
    * @returns {{pens:{color:number[], name:string, hex:string, paths:number[][][]}[], widthMM, heightMM}}
    */
   function imageToPens(rgba, w, h, o) {
@@ -439,12 +481,21 @@
     } else {
       const paper = darkPaper ? [0, 0, 0] : [255, 255, 255];
       const q = quantize(rgba, w, h, n, paper, o.darkness || 0);
+      // Style per colour the user picked: {from: detected colour, mode}. Like pen colours,
+      // each goes to the closest detected colour so it survives small setting changes.
+      const styles = (o.penStyles || []).slice();
+      const penStyle = c => {
+        let bi = -1, bd = 70 * 70 * 9;
+        styles.forEach((st, i) => { const d = cdist(st.from, c); if (d < bd) { bd = d; bi = i; } });
+        return bi >= 0 && REGION_MODES.indexOf(styles[bi].mode) > 0 ? styles.splice(bi, 1)[0].mode : o.mode;
+      };
       q.colors.forEach((color, k) => {
         const dk = new Float32Array(w * h);
         for (let i = 0; i < w * h; i++) dk[i] = q.labels[i] === k ? 1 : 0;
         // solid colour areas: one hatch direction per pen so overlaps stay readable
         const layers = [{ angle: PEN_ANGLES[k % 4], thr: 0.5 }];
-        pens.push({ color, paths: mapToPaths(dk, w, h, mmPerPx, o, layers) });
+        const mode = penStyle(color);
+        pens.push({ color, mode, styled: mode !== o.mode, paths: mapToPaths(dk, w, h, mmPerPx, Object.assign({}, o, { mode }), layers) });
       });
     }
     // Pen colours the user picked: {from: detected colour, to: pen colour}.
@@ -462,7 +513,8 @@
     // lightest-on-paper first, so darker ink ends on top
     const paper = darkPaper ? [0, 0, 0] : [255, 255, 255];
     pens.sort((a, b) => cdist(a.color, paper) - cdist(b.color, paper));
-    return { pens: pens.filter(p => p.paths.length), widthMM: o.widthMM, heightMM };
+    // colours set to a style that leaves them empty are returned too, so they can be switched back
+    return { pens: pens.filter(p => p.paths.length), skipped: pens.filter(p => !p.paths.length && p.styled), widthMM: o.widthMM, heightMM };
   }
 
   // ------------------------------------------------------------- time model
@@ -734,7 +786,7 @@
     };
   }
 
-  const api = { MACHINE, darknessFromRGBA, blur, traceContours, simplify, hatch, orderPaths, quantize, imageToPens, toGcode, fmtTime, colorName, parseHex };
+  const api = { MACHINE, darknessFromRGBA, blur, traceContours, simplify, hatch, orderPaths, quantize, imageToPens, REGION_MODES, toGcode, fmtTime, colorName, parseHex };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.PenPlotter = api;
 })(typeof window !== 'undefined' ? window : globalThis);

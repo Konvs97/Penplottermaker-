@@ -18,6 +18,12 @@ Or open `index.html` in a browser with `plotter.js` next to it. Images never lea
    - **Outlines** traces edges (logos, drawings, text)
    - **Shading** hatches dark areas, cross-hatching darker tones (photos)
    - **Both**
+
+   To mix styles, open **Paint areas** above the preview and paint over the picture with a brush:
+   Outlines, Shading, Both, or Nothing (leave that part out). The eraser takes an area back to the
+   style above, and Undo/Clear are next to the brush size. Painting works with a finger on a phone too.
+   With 2+ pens you can also set a style per colour in the pen list (for example: blue background as
+   outlines only, or left out). Painted areas win over the colour's style, which wins over the style above.
 5. Set the width, detail and darkness, check the preview, and click **Download G-code**.
    Above the preview, **Toolpath** shows every move in plotting order (dashed red = pen up).
    Drag the slider or press play to watch the plot, with the pen position and what it is doing.
