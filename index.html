@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pen Plotter Maker</title>
+<style>
+  :root {
+    --bg: #f6f5f1; --panel: #fff; --ink: #1d1d1f; --muted: #6b6b70; --line: #e3e1da;
+    --accent: #2f5bd3; --accent-ink: #fff; --dot: #d33a2f;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--ink); background: var(--bg); }
+  header { padding: 20px 28px 8px; }
+  header h1 { margin: 0; font-size: 22px; letter-spacing: -0.01em; }
+  header p { margin: 4px 0 0; color: var(--muted); }
+  main { display: grid; grid-template-columns: 340px 1fr; gap: 20px; padding: 16px 28px 28px; align-items: start; }
+  @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px; }
+  .step { margin-bottom: 18px; }
+  .step:last-child { margin-bottom: 0; }
+  .step > label, .step > .label { display: block; font-weight: 600; margin-bottom: 8px; }
+  .hint { color: var(--muted); font-size: 13px; margin-top: 4px; }
+  #drop { border: 2px dashed var(--line); border-radius: 10px; padding: 22px 12px; text-align: center; cursor: pointer; color: var(--muted); transition: border-color .15s, background .15s; }
+  #drop.over, #drop:hover { border-color: var(--accent); background: #f3f6fe; }
+  #drop strong { color: var(--ink); }
+  #file { display: none; }
+  .seg { display: grid; grid-template-columns: repeat(3, 1fr); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .seg button { border: 0; background: #fff; padding: 8px 4px; font: inherit; cursor: pointer; border-right: 1px solid var(--line); }
+  .seg button:last-child { border-right: 0; }
+  .seg button.on { background: var(--ink); color: #fff; }
+  .seg.n2 { grid-template-columns: repeat(2, 1fr); }
+  .seg.n4 { grid-template-columns: repeat(4, 1fr); }
+  .penlist { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; }
+  .penlist li { display: flex; align-items: center; gap: 10px; font-size: 14px; }
+  .penlist .sw { width: 22px; height: 22px; border-radius: 50%; border: 1px solid rgba(0,0,0,.2); flex: none; }
+  .penlist small { color: var(--muted); margin-left: auto; font-variant-numeric: tabular-nums; }
+  .row { display: flex; align-items: center; gap: 10px; }
+  .row input[type=range] { flex: 1; accent-color: var(--accent); }
+  .row output { min-width: 64px; text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
+  .check { display: flex; gap: 8px; align-items: center; font-weight: 400 !important; }
+  details { border-top: 1px solid var(--line); padding-top: 12px; }
+  summary { cursor: pointer; color: var(--muted); }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+  .grid2 label { font-size: 13px; color: var(--muted); display: block; }
+  .grid2 input { width: 100%; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; font: inherit; }
+  #download { width: 100%; padding: 12px; font: inherit; font-weight: 600; border: 0; border-radius: 10px; background: var(--accent); color: var(--accent-ink); cursor: pointer; }
+  #download:disabled { background: #c9cbd3; cursor: not-allowed; }
+  .stage { position: relative; }
+  #preview { width: 100%; height: auto; display: block; background: #fff; border-radius: 8px; }
+  .stats { display: flex; flex-wrap: wrap; gap: 8px 22px; margin-top: 12px; color: var(--muted); font-size: 14px; }
+  .stats b { color: var(--ink); font-variant-numeric: tabular-nums; }
+  .warn { color: #b3261e; }
+  .how { margin-top: 14px; font-size: 14px; color: var(--muted); }
+  .how ol { margin: 6px 0 0 18px; padding: 0; }
+  .busy { position: absolute; top: 12px; right: 14px; background: var(--ink); color: #fff; font-size: 12px; padding: 3px 8px; border-radius: 999px; display: none; }
+  .legend { display: flex; gap: 16px; font-size: 13px; color: var(--muted); margin-top: 8px; flex-wrap: wrap; }
+  .legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 6px; vertical-align: -1px; border-radius: 2px; }
+  .legend .l-dot::before { background: var(--dot); border-radius: 50%; }
+  .legend .l-area::before { border: 1px dashed #9a9a9a; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Pen Plotter Maker</h1>
+  <p>Drop in an image and download G-code for the Bambu Lab A1 with the rubber-band pen holder.</p>
+</header>
+
+<main>
+  <section class="panel">
+    <div class="step">
+      <span class="label">1. Image</span>
+      <div id="drop"><strong>Choose an image</strong><br>or drag it here (PNG, JPG, SVG)</div>
+      <input id="file" type="file" accept="image/*">
+    </div>
+
+    <div class="step">
+      <span class="label">2. Paper</span>
+      <div class="seg n2" id="paper">
+        <button data-paper="light" class="on">Light paper</button>
+        <button data-paper="dark">Dark paper</button>
+      </div>
+      <div class="hint">Parts of the image that match the paper are left empty.</div>
+    </div>
+
+    <div class="step">
+      <span class="label">3. Pens</span>
+      <div class="seg n4" id="pens">
+        <button data-pens="1" class="on">1</button>
+        <button data-pens="2">2</button>
+        <button data-pens="3">3</button>
+        <button data-pens="4">4</button>
+      </div>
+      <div class="hint" id="pensHint"></div>
+      <ul class="penlist" id="penlist"></ul>
+    </div>
+
+    <div class="step">
+      <span class="label">4. Style</span>
+      <div class="seg" id="mode">
+        <button data-mode="outline" class="on">Outlines</button>
+        <button data-mode="hatch">Shading</button>
+        <button data-mode="both">Both</button>
+      </div>
+      <div class="hint" id="modeHint">Traces the edges. Best for logos, drawings and text.</div>
+    </div>
+
+    <div class="step">
+      <label for="width">5. Size (width)</label>
+      <div class="row"><input id="width" type="range" min="20" max="185" step="1" value="150"><output id="widthOut"></output></div>
+      <div class="hint" id="sizeHint"></div>
+    </div>
+
+    <div class="step">
+      <label for="detail">Detail</label>
+      <div class="row"><input id="detail" type="range" min="1" max="5" step="1" value="3"><output id="detailOut"></output></div>
+    </div>
+
+    <div class="step">
+      <label for="darkness">Darkness</label>
+      <div class="row"><input id="darkness" type="range" min="-1" max="1" step="0.05" value="0"><output id="darknessOut"></output></div>
+      <div class="hint">Lighter = less ink. Darker = more of the image gets drawn (with several pens: less is left as paper).</div>
+    </div>
+
+    <div class="step" id="spacingStep" hidden>
+      <label for="spacing">Shading line spacing</label>
+      <div class="row"><input id="spacing" type="range" min="0.4" max="3" step="0.1" value="1"><output id="spacingOut"></output></div>
+    </div>
+
+    <div class="step">
+      <details>
+        <summary>Machine settings</summary>
+        <div class="grid2">
+          <div><label for="dotX">Dot X (mm)</label><input id="dotX" type="number" step="0.1"></div>
+          <div><label for="dotY">Dot Y (mm)</label><input id="dotY" type="number" step="0.1"></div>
+          <div><label for="drawFeed">Draw speed (mm/min)</label><input id="drawFeed" type="number" step="100"></div>
+          <div><label for="travelFeed">Travel speed (mm/min)</label><input id="travelFeed" type="number" step="100"></div>
+          <div><label for="penUpZ">Pen lift (mm)</label><input id="penUpZ" type="number" step="0.5"></div>
+          <div><label for="setupWaitS">Setup wait (s)</label><input id="setupWaitS" type="number" step="5"></div>
+        </div>
+        <div class="hint">Defaults match the NYC marathon file. The dot is the bottom-right corner of the drawing.</div>
+      </details>
+    </div>
+
+    <div class="step">
+      <button id="download" disabled>Download G-code</button>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="stage">
+      <canvas id="preview" width="1000" height="1000"></canvas>
+      <div class="busy" id="busy">Working…</div>
+    </div>
+    <div class="legend"><span class="l-dot">Alignment dot</span><span class="l-area">Area the pen can reach</span></div>
+    <div class="stats" id="stats">Choose an image to start.</div>
+    <div class="how">
+      <strong>At the printer</strong>
+      <ol>
+        <li>Have your pens ready in the order shown on the left.</li>
+        <li>Mark a small dot on the paper where the <b>bottom-right corner</b> of the drawing should be.</li>
+        <li>Pen holder <b>raised</b>, start the print. The printer homes, then moves over the dot position and beeps.</li>
+        <li>Within 90 s: lower the pen holder with the pen loose, slide the paper so the dot is under the pen, fix it with magnets, let the tip just touch the dot and tighten. A double beep means 15 s left.</li>
+        <li>With more than one pen, the head goes back to the dot between colours and beeps again: you get the same 90 s to swap to the next pen and let its tip touch the dot.</li>
+        <li>When it's done, raise the pen holder before the next job.</li>
+      </ol>
+    </div>
+  </section>
+</main>
+
+<script src="plotter.js"></script>
+<script>
+(function () {
+  const P = window.PenPlotter;
+  const $ = id => document.getElementById(id);
+  const DETAIL_MM_PER_PX = [null, 0.8, 0.5, 0.35, 0.25, 0.18];
+  const DETAIL_NAMES = [null, 'Low', 'Medium-low', 'Medium', 'High', 'Very high'];
+  const MODE_HINTS = {
+    outline: 'Traces the edges. Best for logos, drawings and text.',
+    hatch: 'Fills dark areas with lines, denser where it is darker. Good for photos.',
+    both: 'Outlines plus shading inside.'
+  };
+  const machineFields = ['dotX', 'dotY', 'drawFeed', 'travelFeed', 'penUpZ', 'setupWaitS'];
+
+  const state = { img: null, name: 'image', mode: 'outline', paper: 'light', pens: 1, result: null };
+  machineFields.forEach(k => { $(k).value = P.MACHINE[k]; });
+
+  function machine() {
+    const m = {};
+    machineFields.forEach(k => { const v = parseFloat($(k).value); m[k] = isFinite(v) ? v : P.MACHINE[k]; });
+    m.setupWaitS = Math.max(0, Math.round(m.setupWaitS));
+    return m;
+  }
+
+  // largest size that fits between the dot and the reachable limits
+  function limits() {
+    const m = machine();
+    return { maxW: Math.max(10, m.dotX - P.MACHINE.minX), maxH: Math.max(10, P.MACHINE.maxY - m.dotY) };
+  }
+  function aspect() { return state.img ? state.img.height / state.img.width : 1; }
+  function clampWidth() {
+    const { maxW, maxH } = limits();
+    const maxWidth = Math.floor(Math.min(maxW, maxH / aspect()));
+    $('width').max = maxWidth;
+    if (+$('width').value > maxWidth) $('width').value = maxWidth;
+  }
+
+  function labels() {
+    const w = +$('width').value;
+    $('widthOut').textContent = w + ' mm';
+    $('sizeHint').textContent = state.img
+      ? `${w} × ${Math.round(w * aspect())} mm (max ${$('width').max} mm wide for this image)`
+      : '';
+    $('detailOut').textContent = DETAIL_NAMES[+$('detail').value];
+    const d = +$('darkness').value;
+    $('darknessOut').textContent = d === 0 ? 'Normal' : (d > 0 ? '+' : '') + Math.round(d * 100) + '%';
+    $('spacingOut').textContent = (+$('spacing').value).toFixed(1) + ' mm';
+    $('spacingStep').hidden = state.mode === 'outline';
+    $('modeHint').textContent = MODE_HINTS[state.mode];
+    $('pensHint').textContent = state.pens === 1
+      ? (state.paper === 'dark' ? 'One light pen: the light parts of the image get drawn.' : 'One dark pen: the dark parts of the image get drawn.')
+      : `Finds the ${state.pens} main colours in the image. Each gets its own pen, with a pen swap between them.`;
+  }
+
+  // ------------------------------------------------------------ loading
+  function loadFile(file) {
+    if (!file || !file.type.startsWith('image/')) return;
+    state.name = file.name.replace(/\.[^.]+$/, '') || 'image';
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      // SVGs without a size come in as 0x0 or 150x150; render them big
+      state.img = img;
+      if (!img.naturalWidth) { state.img = null; return; }
+      $('drop').innerHTML = `<strong>${escapeHtml(file.name)}</strong><br>${img.naturalWidth} × ${img.naturalHeight} px — click to change`;
+      clampWidth(); labels(); schedule();
+    };
+    img.src = url;
+  }
+  function escapeHtml(s) { return s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]); }
+
+  $('drop').addEventListener('click', () => $('file').click());
+  $('file').addEventListener('change', e => loadFile(e.target.files[0]));
+  ['dragenter', 'dragover'].forEach(ev => $('drop').addEventListener(ev, e => { e.preventDefault(); $('drop').classList.add('over'); }));
+  ['dragleave', 'drop'].forEach(ev => $('drop').addEventListener(ev, e => { e.preventDefault(); $('drop').classList.remove('over'); }));
+  $('drop').addEventListener('drop', e => loadFile(e.dataTransfer.files[0]));
+  document.addEventListener('dragover', e => e.preventDefault());
+  document.addEventListener('drop', e => { e.preventDefault(); loadFile(e.dataTransfer.files[0]); });
+
+  $('mode').addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    setMode(b.dataset.mode);
+    labels(); schedule();
+  });
+  function setMode(mode) {
+    state.mode = mode;
+    [...$('mode').children].forEach(x => x.classList.toggle('on', x.dataset.mode === mode));
+  }
+  $('paper').addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    state.paper = b.dataset.paper;
+    [...$('paper').children].forEach(x => x.classList.toggle('on', x === b));
+    labels(); schedule();
+  });
+  $('pens').addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    const before = state.pens;
+    state.pens = +b.dataset.pens;
+    [...$('pens').children].forEach(x => x.classList.toggle('on', x === b));
+    // colour areas look best filled: switch to outline + shading when going multi-pen
+    if (before === 1 && state.pens > 1) setMode('both');
+    labels(); schedule();
+  });
+  ['width', 'detail', 'darkness', 'spacing'].forEach(id => $(id).addEventListener('input', () => { labels(); schedule(); }));
+  machineFields.forEach(id => $(id).addEventListener('change', () => { clampWidth(); labels(); schedule(); }));
+
+  // ------------------------------------------------------------ processing
+  let timer = null;
+  function schedule() {
+    clearTimeout(timer);
+    $('busy').style.display = state.img ? 'block' : 'none';
+    timer = setTimeout(run, 120);
+  }
+
+  function run() {
+    if (!state.img) { draw(); return; }
+    const widthMM = +$('width').value;
+    const mmPerPx = DETAIL_MM_PER_PX[+$('detail').value];
+    let w = Math.max(16, Math.round(widthMM / mmPerPx));
+    let h = Math.max(16, Math.round(w * aspect()));
+    const scale = Math.min(1, 1400 / Math.max(w, h));
+    w = Math.round(w * scale); h = Math.round(h * scale);
+
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(state.img, 0, 0, w, h);
+    const rgba = ctx.getImageData(0, 0, w, h).data;
+
+    const r = P.imageToPens(rgba, w, h, {
+      widthMM, mode: state.mode, paper: state.paper, pens: state.pens,
+      darkness: +$('darkness').value, spacing: +$('spacing').value
+    });
+    const g = P.toGcode(r.pens, r.widthMM, r.heightMM, machine(), state.name);
+    state.result = { ...r, ...g };
+    $('busy').style.display = 'none';
+    draw();
+  }
+
+  // ------------------------------------------------------------ preview
+  function draw() {
+    const cv = $('preview'), ctx = cv.getContext('2d');
+    const m = machine();
+    // show the reachable area in machine coordinates
+    const ax0 = P.MACHINE.minX, ax1 = Math.max(m.dotX, ax0 + 10), ay0 = m.dotY, ay1 = P.MACHINE.maxY;
+    const pad = 30;
+    const s = Math.min((cv.width - 2 * pad) / (ax1 - ax0), (cv.width - 2 * pad) / (ay1 - ay0));
+    cv.height = Math.round((ay1 - ay0) * s + 2 * pad);
+    const px = x => pad + (x - ax0) * s, py = y => cv.height - pad - (y - ay0) * s;
+
+    const paperFill = state.paper === 'dark' ? '#1f1f22' : '#fff';
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height);
+    ctx.fillStyle = paperFill; ctx.fillRect(px(ax0), py(ay1), (ax1 - ax0) * s, (ay1 - ay0) * s);
+    ctx.setLineDash([6, 6]); ctx.strokeStyle = '#9a9a9a'; ctx.lineWidth = 1.5;
+    ctx.strokeRect(px(ax0), py(ay1), (ax1 - ax0) * s, (ay1 - ay0) * s);
+    ctx.setLineDash([]);
+
+    const res = state.result;
+    if (res && state.img) {
+      const X = x => m.dotX - res.widthMM + x, Y = y => m.dotY + res.heightMM - y;
+      // faint original underneath
+      if (state.paper === 'light') {
+        ctx.globalAlpha = 0.1;
+        ctx.drawImage(state.img, px(X(0)), py(Y(0)), res.widthMM * s, res.heightMM * s);
+        ctx.globalAlpha = 1;
+      }
+      ctx.lineWidth = Math.max(1, 0.4 * s); ctx.lineJoin = ctx.lineCap = 'round';
+      for (const pen of res.pens) {          // in drawing order, so later pens sit on top
+        ctx.strokeStyle = pen.hex;
+        ctx.beginPath();
+        for (const p of pen.paths) {
+          ctx.moveTo(px(X(p[0][0])), py(Y(p[0][1])));
+          for (let i = 1; i < p.length; i++) ctx.lineTo(px(X(p[i][0])), py(Y(p[i][1])));
+        }
+        ctx.stroke();
+      }
+    } else {
+      ctx.fillStyle = state.paper === 'dark' ? '#8a8a8a' : '#9a9a9a'; ctx.font = '22px system-ui, sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText('Your drawing will appear here', cv.width / 2, cv.height / 2);
+    }
+    // dot
+    ctx.fillStyle = '#d33a2f';
+    ctx.beginPath(); ctx.arc(px(m.dotX), py(m.dotY), 7, 0, Math.PI * 2); ctx.fill();
+    ctx.font = '16px system-ui, sans-serif'; ctx.textAlign = 'right';
+    ctx.fillText(`dot X${m.dotX} Y${m.dotY}`, px(m.dotX) - 12, py(m.dotY) - 10);
+
+    // stats
+    if (res && state.img) {
+      const st = res.stats;
+      const tooMany = st.strokes > 6000;
+      $('stats').innerHTML =
+        `<span>Size <b>${res.widthMM.toFixed(0)} × ${res.heightMM.toFixed(0)} mm</b></span>` +
+        `<span>Strokes <b>${st.strokes.toLocaleString()}</b></span>` +
+        `<span>Ink <b>${(st.drawLen / 1000).toFixed(1)} m</b></span>` +
+        `<span>Estimated time <b>${P.fmtTime(st.seconds)}</b></span>` +
+        (st.strokes === 0 ? '<span class="warn">Nothing to draw. Try Darkness + or the other paper colour.</span>' : '') +
+        (res.pens.length > 1 ? `<span>Pen swaps <b>${res.pens.length - 1}</b></span>` : '') +
+        (tooMany ? '<span class="warn">Lots of strokes. Lower Detail or raise the spacing to save time.</span>' : '');
+      $('download').disabled = st.strokes === 0;
+      $('penlist').innerHTML = res.pens.map((pen, i) =>
+        `<li><span class="sw" style="background:${pen.hex}"></span>Pen ${i + 1}: <b>${pen.name}</b>` +
+        `<small>${st.perPen[i].strokes.toLocaleString()} strokes</small></li>`).join('');
+    } else {
+      $('download').disabled = true;
+      $('penlist').innerHTML = '';
+    }
+  }
+
+  $('download').addEventListener('click', () => {
+    if (!state.result) return;
+    const blob = new Blob([state.result.gcode], { type: 'text/plain' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = state.name.replace(/[^\w.-]+/g, '_') + '_A1.gcode';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  });
+
+  labels(); draw();
+})();
+</script>
+</body>
+</html>
