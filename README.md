@@ -20,6 +20,9 @@ Or open `index.html` in a browser with `plotter.js` next to it. Images never lea
    - **Both**
 5. Set the width, detail and darkness, check the preview, and click **Download G-code**.
 
+Your machine settings, pen colours and drawing options are remembered in your browser for next time
+(the image is not). **Reset to defaults** under the download button clears them.
+
 ## At the printer
 
 - Mark a dot on the paper where the **bottom-right corner** of the drawing should go.

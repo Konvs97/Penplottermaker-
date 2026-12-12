@@ -164,6 +164,8 @@
 
     <div class="step">
       <button id="download" disabled>Download G-code</button>
+      <div class="hint">Your settings and pen colours are saved in this browser for next time.
+        <button class="linkbtn" id="resetSettings">Reset to defaults</button></div>
     </div>
   </section>
 
@@ -202,8 +204,60 @@
   };
   const machineFields = ['dotX', 'dotY', 'drawFeed', 'travelFeed', 'penUpZ', 'setupWaitS'];
 
-  const state = { penColors: [], img: null, src: null, rot: 0, flipX: false, flipY: false, name: 'image', mode: 'outline', paper: 'light', pens: 1, result: null };
+  const sliderFields = ['width', 'detail', 'darkness', 'spacing'];
+  const DEFAULTS = { mode: 'outline', paper: 'light', pens: 1 };
+
+  const state = { penColors: [], img: null, src: null, rot: 0, flipX: false, flipY: false, name: 'image', mode: DEFAULTS.mode, paper: DEFAULTS.paper, pens: DEFAULTS.pens, result: null };
   machineFields.forEach(k => { $(k).value = P.MACHINE[k]; });
+
+  // ------------------------------------------------------------ remembered settings
+  // Machine settings, pen colours and drawing options are kept in localStorage so
+  // they survive a reload or a later visit. The image itself is never stored.
+  const STORE_KEY = 'penplotter.settings.v1';
+  let wantedWidth = $('width').value;
+  function saveSettings() {
+    const data = {
+      machine: {}, sliders: {},
+      mode: state.mode, paper: state.paper, pens: state.pens, penColors: state.penColors
+    };
+    machineFields.forEach(k => { data.machine[k] = $(k).value; });
+    sliderFields.forEach(k => { data.sliders[k] = $(k).value; });
+    data.sliders.width = wantedWidth;   // what was chosen, not what a tall image squeezed it to
+    try { localStorage.setItem(STORE_KEY, JSON.stringify(data)); } catch (e) { /* private mode or storage full */ }
+  }
+  function loadSettings() {
+    let data;
+    try { data = JSON.parse(localStorage.getItem(STORE_KEY) || 'null'); } catch (e) { data = null; }
+    if (!data || typeof data !== 'object') return;
+    const num = v => v !== '' && v != null && isFinite(+v);
+    machineFields.forEach(k => { if (data.machine && num(data.machine[k])) $(k).value = data.machine[k]; });
+    sliderFields.forEach(k => { if (data.sliders && num(data.sliders[k])) $(k).value = data.sliders[k]; });
+    wantedWidth = $('width').value;
+    if (MODE_HINTS[data.mode]) state.mode = data.mode;
+    if (data.paper === 'light' || data.paper === 'dark') state.paper = data.paper;
+    if ([1, 2, 3, 4].includes(data.pens)) state.pens = data.pens;
+    if (Array.isArray(data.penColors)) {
+      const hex = v => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v);
+      state.penColors = data.penColors.filter(pc => pc && hex(pc.from) && hex(pc.to)).map(pc => ({ from: pc.from, to: pc.to }));
+    }
+  }
+  function resetSettings() {
+    try { localStorage.removeItem(STORE_KEY); } catch (e) { /* ignore */ }
+    machineFields.forEach(k => { $(k).value = P.MACHINE[k]; });
+    sliderFields.forEach(k => { $(k).value = $(k).defaultValue; });
+    wantedWidth = $('width').value;
+    Object.assign(state, DEFAULTS, { penColors: [] });
+    syncButtons();
+    clampWidth(); labels(); schedule();
+  }
+  // show the segmented buttons for what is in state
+  function syncButtons() {
+    [...$('mode').children].forEach(x => x.classList.toggle('on', x.dataset.mode === state.mode));
+    [...$('paper').children].forEach(x => x.classList.toggle('on', x.dataset.paper === state.paper));
+    [...$('pens').children].forEach(x => x.classList.toggle('on', +x.dataset.pens === state.pens));
+  }
+  loadSettings();
+  syncButtons();
 
   function machine() {
     const m = {};
@@ -222,7 +276,7 @@
     const { maxW, maxH } = limits();
     const maxWidth = Math.floor(Math.min(maxW, maxH / aspect()));
     $('width').max = maxWidth;
-    if (+$('width').value > maxWidth) $('width').value = maxWidth;
+    $('width').value = Math.min(+wantedWidth, maxWidth);   // back to the chosen width when it fits again
   }
 
   function labels() {
@@ -326,7 +380,8 @@
     if (before === 1 && state.pens > 1) setMode('both');
     labels(); schedule();
   });
-  ['width', 'detail', 'darkness', 'spacing'].forEach(id => $(id).addEventListener('input', () => { labels(); schedule(); }));
+  $('width').addEventListener('input', () => { wantedWidth = $('width').value; });
+  sliderFields.forEach(id => $(id).addEventListener('input', () => { labels(); schedule(); }));
   machineFields.forEach(id => $(id).addEventListener('change', () => { clampWidth(); labels(); schedule(); }));
 
   // ------------------------------------------------------------ pen colours
@@ -343,6 +398,7 @@
   // ------------------------------------------------------------ processing
   let timer = null;
   function schedule() {
+    saveSettings();
     clearTimeout(timer);
     $('busy').style.display = state.img ? 'block' : 'none';
     timer = setTimeout(run, 120);
@@ -459,7 +515,11 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   });
 
-  labels(); draw();
+  $('resetSettings').addEventListener('click', () => {
+    if (confirm('Reset machine settings, pen colours and drawing options to the defaults?')) resetSettings();
+  });
+
+  clampWidth(); labels(); draw();
 })();
 </script>
 </body>
