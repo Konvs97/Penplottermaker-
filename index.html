@@ -257,10 +257,17 @@
   </section>
 </main>
 
-<script src="plotter.js"></script>
+<!-- ?v= is replaced with the commit id when the page is published, so a browser
+     never pairs a new page with an old cached plotter.js -->
+<script src="plotter.js?v=dev"></script>
 <script>
 (function () {
   const P = window.PenPlotter;
+  // an old plotter.js from the browser cache can't do per-area styles: load a fresh copy once
+  if (!P.REGION_MODES && !/[?&]fresh=/.test(location.search)) {
+    location.replace(location.pathname + '?fresh=' + Date.now());
+    return;
+  }
   const $ = id => document.getElementById(id);
   const DETAIL_MM_PER_PX = [null, 0.8, 0.5, 0.35, 0.25, 0.18];
   const DETAIL_NAMES = [null, 'Low', 'Medium-low', 'Medium', 'High', 'Very high'];
@@ -309,7 +316,7 @@
       state.penColors = data.penColors.filter(pc => pc && hex(pc.from) && hex(pc.to)).map(pc => ({ from: pc.from, to: pc.to }));
     }
     if (Array.isArray(data.penStyles)) {
-      state.penStyles = data.penStyles.filter(ps => ps && /^#[0-9a-f]{6}$/i.test(ps.from) && P.REGION_MODES.indexOf(ps.mode) > 0)
+      state.penStyles = data.penStyles.filter(ps => ps && /^#[0-9a-f]{6}$/i.test(ps.from) && ['outline', 'hatch', 'both', 'none'].includes(ps.mode))
         .map(ps => ({ from: ps.from, mode: ps.mode }));
     }
   }

@@ -26,6 +26,9 @@ jobs:
         run: |
           mkdir _site
           cp index.html plotter.js _site/
+          # cache-bust: tie the page to this exact plotter.js
+          sed -i "s/plotter.js?v=dev/plotter.js?v=${GITHUB_SHA::7}/" _site/index.html
+          grep -q "plotter.js?v=${GITHUB_SHA::7}" _site/index.html
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
