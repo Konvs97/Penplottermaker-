@@ -25,6 +25,12 @@
   #drop.over, #drop:hover { border-color: var(--accent); background: #f3f6fe; }
   #drop strong { color: var(--ink); }
   #file { display: none; }
+  .tools { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 8px; }
+  .tools button { border: 1px solid var(--line); background: #fff; border-radius: 8px; padding: 7px 2px; font: inherit; font-size: 13px; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 2px; }
+  .tools button span { font-size: 18px; line-height: 1; }
+  .tools button:hover:not(:disabled) { border-color: var(--accent); }
+  .tools button:disabled { opacity: .45; cursor: not-allowed; }
+  .tools button.on { background: var(--ink); color: #fff; border-color: var(--ink); }
   .seg { display: grid; grid-template-columns: repeat(3, 1fr); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
   .seg button { border: 0; background: #fff; padding: 8px 4px; font: inherit; cursor: pointer; border-right: 1px solid var(--line); }
   .seg button:last-child { border-right: 0; }
@@ -72,6 +78,12 @@
       <span class="label">1. Image</span>
       <div id="drop"><strong>Choose an image</strong><br>or drag it here (PNG, JPG, SVG)</div>
       <input id="file" type="file" accept="image/*">
+      <div class="tools" id="tools">
+        <button data-act="left" title="Rotate 90° left" disabled><span>⟲</span>Left</button>
+        <button data-act="right" title="Rotate 90° right" disabled><span>⟳</span>Right</button>
+        <button data-act="flipX" title="Mirror left-right" disabled><span>⇆</span>Flip ↔</button>
+        <button data-act="flipY" title="Mirror top-bottom" disabled><span>⇅</span>Flip ↕</button>
+      </div>
     </div>
 
     <div class="step">
@@ -182,7 +194,7 @@
   };
   const machineFields = ['dotX', 'dotY', 'drawFeed', 'travelFeed', 'penUpZ', 'setupWaitS'];
 
-  const state = { img: null, name: 'image', mode: 'outline', paper: 'light', pens: 1, result: null };
+  const state = { img: null, src: null, rot: 0, flipX: false, flipY: false, name: 'image', mode: 'outline', paper: 'light', pens: 1, result: null };
   machineFields.forEach(k => { $(k).value = P.MACHINE[k]; });
 
   function machine() {
@@ -229,14 +241,49 @@
     const url = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
-      // SVGs without a size come in as 0x0 or 150x150; render them big
-      state.img = img;
-      if (!img.naturalWidth) { state.img = null; return; }
+      if (!img.naturalWidth) return;
+      state.src = img;
+      state.rot = 0; state.flipX = false; state.flipY = false;   // a new image starts upright
       $('drop').innerHTML = `<strong>${escapeHtml(file.name)}</strong><br>${img.naturalWidth} × ${img.naturalHeight} px — click to change`;
-      clampWidth(); labels(); schedule();
+      applyOrientation();
     };
     img.src = url;
   }
+
+  // ------------------------------------------------------------ rotate / flip
+  // state.img is the source image redrawn upright, rotated and mirrored as chosen.
+  function applyOrientation() {
+    const src = state.src;
+    const sw = src.naturalWidth, sh = src.naturalHeight;
+    const k = Math.min(1, 3000 / Math.max(sw, sh));       // keep the working copy a sane size
+    const w = Math.round(sw * k), h = Math.round(sh * k);
+    const quarter = state.rot % 180 !== 0;
+    const c = document.createElement('canvas');
+    c.width = quarter ? h : w; c.height = quarter ? w : h;
+    const ctx = c.getContext('2d');
+    ctx.imageSmoothingQuality = 'high';
+    ctx.translate(c.width / 2, c.height / 2);
+    ctx.scale(state.flipX ? -1 : 1, state.flipY ? -1 : 1);  // mirror as seen on screen
+    ctx.rotate(state.rot * Math.PI / 180);
+    ctx.drawImage(src, -w / 2, -h / 2, w, h);
+    state.img = c;
+    [...$('tools').children].forEach(b => {
+      b.disabled = false;
+      b.classList.toggle('on', (b.dataset.act === 'flipX' && state.flipX) || (b.dataset.act === 'flipY' && state.flipY));
+    });
+    clampWidth(); labels(); schedule();
+  }
+  $('tools').addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b || !state.src) return;
+    const act = b.dataset.act;
+    if (act === 'left' || act === 'right') {
+      // with one mirror active, the turn has to go the other way to look right on screen
+      const right = (act === 'right') !== (state.flipX !== state.flipY);
+      state.rot = (state.rot + (right ? 90 : 270)) % 360;
+    } else if (act === 'flipX') state.flipX = !state.flipX;
+    else state.flipY = !state.flipY;
+    applyOrientation();
+  });
   function escapeHtml(s) { return s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]); }
 
   $('drop').addEventListener('click', () => $('file').click());
