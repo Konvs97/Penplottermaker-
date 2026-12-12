@@ -24,6 +24,9 @@ Or open `index.html` in a browser with `plotter.js` next to it. Images never lea
    Under the preview: the estimated plot time, when it would finish if you start now, a time
    breakdown (drawing, moving, pen up/down, pen swaps, setup) and the time per pen.
 
+Your machine settings, pen colours and drawing options are remembered in your browser for next time
+(the image is not). **Reset to defaults** under the download button clears them.
+
 ## At the printer
 
 - Mark a dot on the paper where the **bottom-right corner** of the drawing should go.
