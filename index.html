@@ -29,6 +29,12 @@
   .seg button { border: 0; background: #fff; padding: 8px 4px; font: inherit; cursor: pointer; border-right: 1px solid var(--line); }
   .seg button:last-child { border-right: 0; }
   .seg button.on { background: var(--ink); color: #fff; }
+  .seg.n2 { grid-template-columns: repeat(2, 1fr); }
+  .seg.n4 { grid-template-columns: repeat(4, 1fr); }
+  .penlist { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; }
+  .penlist li { display: flex; align-items: center; gap: 10px; font-size: 14px; }
+  .penlist .sw { width: 22px; height: 22px; border-radius: 50%; border: 1px solid rgba(0,0,0,.2); flex: none; }
+  .penlist small { color: var(--muted); margin-left: auto; font-variant-numeric: tabular-nums; }
   .row { display: flex; align-items: center; gap: 10px; }
   .row input[type=range] { flex: 1; accent-color: var(--accent); }
   .row output { min-width: 64px; text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
@@ -50,7 +56,6 @@
   .busy { position: absolute; top: 12px; right: 14px; background: var(--ink); color: #fff; font-size: 12px; padding: 3px 8px; border-radius: 999px; display: none; }
   .legend { display: flex; gap: 16px; font-size: 13px; color: var(--muted); margin-top: 8px; flex-wrap: wrap; }
   .legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 6px; vertical-align: -1px; border-radius: 2px; }
-  .legend .l-ink::before { background: var(--ink); }
   .legend .l-dot::before { background: var(--dot); border-radius: 50%; }
   .legend .l-area::before { border: 1px dashed #9a9a9a; }
 </style>
@@ -70,7 +75,28 @@
     </div>
 
     <div class="step">
-      <span class="label">2. Style</span>
+      <span class="label">2. Paper</span>
+      <div class="seg n2" id="paper">
+        <button data-paper="light" class="on">Light paper</button>
+        <button data-paper="dark">Dark paper</button>
+      </div>
+      <div class="hint">Parts of the image that match the paper are left empty.</div>
+    </div>
+
+    <div class="step">
+      <span class="label">3. Pens</span>
+      <div class="seg n4" id="pens">
+        <button data-pens="1" class="on">1</button>
+        <button data-pens="2">2</button>
+        <button data-pens="3">3</button>
+        <button data-pens="4">4</button>
+      </div>
+      <div class="hint" id="pensHint"></div>
+      <ul class="penlist" id="penlist"></ul>
+    </div>
+
+    <div class="step">
+      <span class="label">4. Style</span>
       <div class="seg" id="mode">
         <button data-mode="outline" class="on">Outlines</button>
         <button data-mode="hatch">Shading</button>
@@ -80,7 +106,7 @@
     </div>
 
     <div class="step">
-      <label for="width">3. Size (width)</label>
+      <label for="width">5. Size (width)</label>
       <div class="row"><input id="width" type="range" min="20" max="185" step="1" value="150"><output id="widthOut"></output></div>
       <div class="hint" id="sizeHint"></div>
     </div>
@@ -93,16 +119,12 @@
     <div class="step">
       <label for="darkness">Darkness</label>
       <div class="row"><input id="darkness" type="range" min="-1" max="1" step="0.05" value="0"><output id="darknessOut"></output></div>
-      <div class="hint">Lighter = less ink. Darker = more of the image gets drawn.</div>
+      <div class="hint">Lighter = less ink. Darker = more of the image gets drawn (with several pens: less is left as paper).</div>
     </div>
 
     <div class="step" id="spacingStep" hidden>
       <label for="spacing">Shading line spacing</label>
       <div class="row"><input id="spacing" type="range" min="0.4" max="3" step="0.1" value="1"><output id="spacingOut"></output></div>
-    </div>
-
-    <div class="step">
-      <label class="check"><input id="invert" type="checkbox"> Invert (draw the light parts)</label>
     </div>
 
     <div class="step">
@@ -130,14 +152,16 @@
       <canvas id="preview" width="1000" height="1000"></canvas>
       <div class="busy" id="busy">Working…</div>
     </div>
-    <div class="legend"><span class="l-ink">Pen lines</span><span class="l-dot">Alignment dot</span><span class="l-area">Area the pen can reach</span></div>
+    <div class="legend"><span class="l-dot">Alignment dot</span><span class="l-area">Area the pen can reach</span></div>
     <div class="stats" id="stats">Choose an image to start.</div>
     <div class="how">
       <strong>At the printer</strong>
       <ol>
+        <li>Have your pens ready in the order shown on the left.</li>
         <li>Mark a small dot on the paper where the <b>bottom-right corner</b> of the drawing should be.</li>
         <li>Pen holder <b>raised</b>, start the print. The printer homes, then moves over the dot position and beeps.</li>
         <li>Within 90 s: lower the pen holder with the pen loose, slide the paper so the dot is under the pen, fix it with magnets, let the tip just touch the dot and tighten. A double beep means 15 s left.</li>
+        <li>With more than one pen, the head goes back to the dot between colours and beeps again: you get the same 90 s to swap to the next pen and let its tip touch the dot.</li>
         <li>When it's done, raise the pen holder before the next job.</li>
       </ol>
     </div>
@@ -158,7 +182,7 @@
   };
   const machineFields = ['dotX', 'dotY', 'drawFeed', 'travelFeed', 'penUpZ', 'setupWaitS'];
 
-  const state = { img: null, name: 'image', mode: 'outline', result: null };
+  const state = { img: null, name: 'image', mode: 'outline', paper: 'light', pens: 1, result: null };
   machineFields.forEach(k => { $(k).value = P.MACHINE[k]; });
 
   function machine() {
@@ -193,6 +217,9 @@
     $('spacingOut').textContent = (+$('spacing').value).toFixed(1) + ' mm';
     $('spacingStep').hidden = state.mode === 'outline';
     $('modeHint').textContent = MODE_HINTS[state.mode];
+    $('pensHint').textContent = state.pens === 1
+      ? (state.paper === 'dark' ? 'One light pen: the light parts of the image get drawn.' : 'One dark pen: the dark parts of the image get drawn.')
+      : `Finds the ${state.pens} main colours in the image. Each gets its own pen, with a pen swap between them.`;
   }
 
   // ------------------------------------------------------------ loading
@@ -222,11 +249,29 @@
 
   $('mode').addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return;
-    state.mode = b.dataset.mode;
-    [...$('mode').children].forEach(x => x.classList.toggle('on', x === b));
+    setMode(b.dataset.mode);
     labels(); schedule();
   });
-  ['width', 'detail', 'darkness', 'spacing', 'invert'].forEach(id => $(id).addEventListener('input', () => { labels(); schedule(); }));
+  function setMode(mode) {
+    state.mode = mode;
+    [...$('mode').children].forEach(x => x.classList.toggle('on', x.dataset.mode === mode));
+  }
+  $('paper').addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    state.paper = b.dataset.paper;
+    [...$('paper').children].forEach(x => x.classList.toggle('on', x === b));
+    labels(); schedule();
+  });
+  $('pens').addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    const before = state.pens;
+    state.pens = +b.dataset.pens;
+    [...$('pens').children].forEach(x => x.classList.toggle('on', x === b));
+    // colour areas look best filled: switch to outline + shading when going multi-pen
+    if (before === 1 && state.pens > 1) setMode('both');
+    labels(); schedule();
+  });
+  ['width', 'detail', 'darkness', 'spacing'].forEach(id => $(id).addEventListener('input', () => { labels(); schedule(); }));
   machineFields.forEach(id => $(id).addEventListener('change', () => { clampWidth(); labels(); schedule(); }));
 
   // ------------------------------------------------------------ processing
@@ -253,11 +298,11 @@
     ctx.drawImage(state.img, 0, 0, w, h);
     const rgba = ctx.getImageData(0, 0, w, h).data;
 
-    const r = P.imageToPaths(rgba, w, h, {
-      widthMM, mode: state.mode, invert: $('invert').checked,
+    const r = P.imageToPens(rgba, w, h, {
+      widthMM, mode: state.mode, paper: state.paper, pens: state.pens,
       darkness: +$('darkness').value, spacing: +$('spacing').value
     });
-    const g = P.toGcode(r.paths, r.widthMM, r.heightMM, machine(), state.name);
+    const g = P.toGcode(r.pens, r.widthMM, r.heightMM, machine(), state.name);
     state.result = { ...r, ...g };
     $('busy').style.display = 'none';
     draw();
@@ -274,7 +319,9 @@
     cv.height = Math.round((ay1 - ay0) * s + 2 * pad);
     const px = x => pad + (x - ax0) * s, py = y => cv.height - pad - (y - ay0) * s;
 
+    const paperFill = state.paper === 'dark' ? '#1f1f22' : '#fff';
     ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height);
+    ctx.fillStyle = paperFill; ctx.fillRect(px(ax0), py(ay1), (ax1 - ax0) * s, (ay1 - ay0) * s);
     ctx.setLineDash([6, 6]); ctx.strokeStyle = '#9a9a9a'; ctx.lineWidth = 1.5;
     ctx.strokeRect(px(ax0), py(ay1), (ax1 - ax0) * s, (ay1 - ay0) * s);
     ctx.setLineDash([]);
@@ -283,18 +330,23 @@
     if (res && state.img) {
       const X = x => m.dotX - res.widthMM + x, Y = y => m.dotY + res.heightMM - y;
       // faint original underneath
-      ctx.globalAlpha = 0.08;
-      ctx.drawImage(state.img, px(X(0)), py(Y(0)), res.widthMM * s, res.heightMM * s);
-      ctx.globalAlpha = 1;
-      ctx.strokeStyle = '#1d1d1f'; ctx.lineWidth = Math.max(1, 0.4 * s); ctx.lineJoin = ctx.lineCap = 'round';
-      ctx.beginPath();
-      for (const p of res.paths) {
-        ctx.moveTo(px(X(p[0][0])), py(Y(p[0][1])));
-        for (let i = 1; i < p.length; i++) ctx.lineTo(px(X(p[i][0])), py(Y(p[i][1])));
+      if (state.paper === 'light') {
+        ctx.globalAlpha = 0.1;
+        ctx.drawImage(state.img, px(X(0)), py(Y(0)), res.widthMM * s, res.heightMM * s);
+        ctx.globalAlpha = 1;
       }
-      ctx.stroke();
+      ctx.lineWidth = Math.max(1, 0.4 * s); ctx.lineJoin = ctx.lineCap = 'round';
+      for (const pen of res.pens) {          // in drawing order, so later pens sit on top
+        ctx.strokeStyle = pen.hex;
+        ctx.beginPath();
+        for (const p of pen.paths) {
+          ctx.moveTo(px(X(p[0][0])), py(Y(p[0][1])));
+          for (let i = 1; i < p.length; i++) ctx.lineTo(px(X(p[i][0])), py(Y(p[i][1])));
+        }
+        ctx.stroke();
+      }
     } else {
-      ctx.fillStyle = '#9a9a9a'; ctx.font = '22px system-ui, sans-serif'; ctx.textAlign = 'center';
+      ctx.fillStyle = state.paper === 'dark' ? '#8a8a8a' : '#9a9a9a'; ctx.font = '22px system-ui, sans-serif'; ctx.textAlign = 'center';
       ctx.fillText('Your drawing will appear here', cv.width / 2, cv.height / 2);
     }
     // dot
@@ -312,11 +364,16 @@
         `<span>Strokes <b>${st.strokes.toLocaleString()}</b></span>` +
         `<span>Ink <b>${(st.drawLen / 1000).toFixed(1)} m</b></span>` +
         `<span>Estimated time <b>${P.fmtTime(st.seconds)}</b></span>` +
-        (st.strokes === 0 ? '<span class="warn">Nothing to draw. Try Darkness + or Invert.</span>' : '') +
+        (st.strokes === 0 ? '<span class="warn">Nothing to draw. Try Darkness + or the other paper colour.</span>' : '') +
+        (res.pens.length > 1 ? `<span>Pen swaps <b>${res.pens.length - 1}</b></span>` : '') +
         (tooMany ? '<span class="warn">Lots of strokes. Lower Detail or raise the spacing to save time.</span>' : '');
       $('download').disabled = st.strokes === 0;
+      $('penlist').innerHTML = res.pens.map((pen, i) =>
+        `<li><span class="sw" style="background:${pen.hex}"></span>Pen ${i + 1}: <b>${pen.name}</b>` +
+        `<small>${st.perPen[i].strokes.toLocaleString()} strokes</small></li>`).join('');
     } else {
       $('download').disabled = true;
+      $('penlist').innerHTML = '';
     }
   }
 

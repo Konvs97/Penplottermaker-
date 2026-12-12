@@ -5,13 +5,18 @@ using the same start/setup/end routine as `nyc_marathon_A1.gcode`.
 
 ## Use it
 
-1. Open `index.html` in a browser (keep `plotter.js` next to it). Nothing to install, nothing is uploaded.
-2. Drop in an image (PNG, JPG, SVG).
-3. Pick a style:
+**Online:** https://konvs97.github.io/penplottermaker-/ (published from `main` by GitHub Actions).
+Or open `index.html` in a browser with `plotter.js` next to it. Images never leave your computer.
+
+1. Drop in an image (PNG, JPG, SVG).
+2. Pick the **paper**: light (dark parts get drawn) or dark (light parts get drawn).
+3. Pick the number of **pens** (1–4). With 2+ pens the page finds that many main colours,
+   shows which pen colour goes first, and puts a pen-swap window between colours.
+4. Pick a style:
    - **Outlines** traces edges (logos, drawings, text)
    - **Shading** hatches dark areas, cross-hatching darker tones (photos)
    - **Both**
-4. Set the width, detail and darkness, check the preview, and click **Download G-code**.
+5. Set the width, detail and darkness, check the preview, and click **Download G-code**.
 
 ## At the printer
 
@@ -19,6 +24,8 @@ using the same start/setup/end routine as `nyc_marathon_A1.gcode`.
 - Start the job with the pen holder **raised**. The A1 homes, moves to the dot (X190 Y37 by default) and beeps.
 - You have about 90 s: lower the holder with the pen loose, slide the paper so the dot is under the pen,
   fix it with magnets, let the tip just touch the dot, tighten. A double beep means 15 s left.
+- With several pens: after each colour the head returns to the dot and beeps again. You get the
+  same 90 s to swap in the next pen (the G-code comments name it) and let its tip touch the dot.
 - When done, raise the pen holder before the next job.
 
 ## Defaults (from the marathon file)
@@ -35,4 +42,7 @@ All of these can be changed under **Machine settings**.
 ## Files
 
 - `index.html`: the page (UI and preview)
-- `plotter.js`: image to paths (marching-squares outlines, hatching), path ordering, G-code writer. Also works in Node: `require('./plotter.js')`.
+- `plotter.js`: colour clustering (k-means, paper colour fixed), image to paths (marching-squares
+  outlines, hatching), path ordering, G-code writer with pen swaps. Also works in Node: `require('./plotter.js')`.
+- `.github/workflows/pages.yml`: publishes the page to GitHub Pages on every push to `main`
+  (Settings → Pages → Source: GitHub Actions).

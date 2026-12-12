@@ -201,14 +201,15 @@
    * Hatch lines over dark areas. Darker tones get more layers (cross-hatching).
    * Returns polylines in mm.
    */
-  function hatch(dk, w, h, mmPerPx, spacing, minLen) {
+  const TONE_LAYERS = [
+    { angle: 45, thr: 0.18 },
+    { angle: -45, thr: 0.42 },
+    { angle: 0, thr: 0.66 },
+    { angle: 90, thr: 0.86 }
+  ];
+  function hatch(dk, w, h, mmPerPx, spacing, minLen, layers) {
     const Wmm = w * mmPerPx, Hmm = h * mmPerPx;
-    const layers = [
-      { angle: 45, thr: 0.18 },
-      { angle: -45, thr: 0.42 },
-      { angle: 0, thr: 0.66 },
-      { angle: 90, thr: 0.86 }
-    ];
+    layers = layers || TONE_LAYERS;
     const step = Math.min(mmPerPx * 0.5, spacing / 3);
     const at = (xm, ym) => {
       const x = Math.floor(xm / mmPerPx), y = Math.floor(ym / mmPerPx);
@@ -312,16 +313,90 @@
     return out;
   }
 
-  // ------------------------------------------------------------ whole pipeline
+  // ------------------------------------------------------------ colours
+  const COLOR_NAMES = [
+    ['black', [20, 20, 20]], ['white', [245, 245, 245]], ['grey', [128, 128, 128]],
+    ['red', [200, 30, 40]], ['orange', [240, 130, 20]], ['yellow', [240, 210, 40]],
+    ['green', [40, 150, 60]], ['dark green', [20, 80, 40]], ['teal', [20, 140, 140]],
+    ['light blue', [100, 170, 230]], ['blue', [30, 70, 190]], ['navy', [20, 30, 90]],
+    ['purple', [120, 50, 160]], ['pink', [235, 120, 170]], ['brown', [120, 70, 30]],
+    ['beige', [220, 200, 160]]
+  ];
+  // perceptually-weighted squared RGB distance ("redmean")
+  function cdist(a, b) {
+    const rm = (a[0] + b[0]) / 2, dr = a[0] - b[0], dg = a[1] - b[1], db = a[2] - b[2];
+    return (2 + rm / 256) * dr * dr + 4 * dg * dg + (2 + (255 - rm) / 256) * db * db;
+  }
+  function colorName(c) {
+    let best = COLOR_NAMES[0][0], bd = Infinity;
+    for (const [n, v] of COLOR_NAMES) { const d = cdist(c, v); if (d < bd) { bd = d; best = n; } }
+    return best;
+  }
+  function hex(c) { return '#' + c.map(v => Math.round(v).toString(16).padStart(2, '0')).join(''); }
+
   /**
-   * @param {Uint8ClampedArray} rgba  pixels already resized to w x h
-   * @param {object} o  { widthMM, mode: 'outline'|'hatch'|'both', invert, darkness (-1..1), spacing (mm) }
-   * @returns {{paths:number[][][], widthMM:number, heightMM:number}}
+   * Find `k` main ink colours with k-means. The paper colour is a fixed extra
+   * centre, so areas that look like the paper are left empty.
+   * darkness (-1..1): higher = fewer pixels count as paper.
+   * Returns pen colours (ordered closest-to-paper first, so dark colours end on top)
+   * and a label per pixel (-1 = paper).
    */
-  function imageToPaths(rgba, w, h, o) {
-    const mmPerPx = o.widthMM / w;
-    const heightMM = h * mmPerPx;
-    let dk = darknessFromRGBA(rgba, w, h, o);
+  function quantize(rgba, w, h, k, paper, darkness) {
+    const N = w * h;
+    const stride = Math.max(1, Math.floor(N / 20000));
+    const samples = [];
+    for (let i = 0; i < N; i += stride) {
+      if (rgba[i * 4 + 3] >= 128) samples.push([rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2]]);
+    }
+    let seed = 12345;
+    const rand = () => ((seed = (seed * 1103515245 + 12345) >>> 0) / 4294967296);
+    const centres = [paper.slice()];
+    // k-means++ seeding (paper already counts as a centre)
+    while (centres.length < k + 1 && samples.length) {
+      const D = samples.map(s => Math.min(...centres.map(c => cdist(s, c))));
+      const total = D.reduce((a, b) => a + b, 0);
+      if (total === 0) break;
+      let r = rand() * total, i = 0;
+      while (i < D.length - 1 && (r -= D[i]) > 0) i++;
+      centres.push(samples[i].slice());
+    }
+    for (let it = 0; it < 15; it++) {
+      const sum = centres.map(() => [0, 0, 0, 0]);
+      for (const s of samples) {
+        let bi = 0, bd = Infinity;
+        for (let c = 0; c < centres.length; c++) { const d = cdist(s, centres[c]); if (d < bd) { bd = d; bi = c; } }
+        const t = sum[bi]; t[0] += s[0]; t[1] += s[1]; t[2] += s[2]; t[3]++;
+      }
+      for (let c = 1; c < centres.length; c++) {          // centre 0 (paper) stays fixed
+        if (sum[c][3]) centres[c] = [sum[c][0] / sum[c][3], sum[c][1] / sum[c][3], sum[c][2] / sum[c][3]];
+      }
+    }
+    const bias = Math.pow(2.5, darkness);                 // scales the paper distance
+    const labels = new Int8Array(N).fill(-1);
+    const counts = new Array(centres.length).fill(0);
+    for (let i = 0; i < N; i++) {
+      if (rgba[i * 4 + 3] < 128) continue;
+      const s = [rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2]];
+      let bi = 0, bd = cdist(s, centres[0]) * bias * bias;
+      for (let c = 1; c < centres.length; c++) { const d = cdist(s, centres[c]); if (d < bd) { bd = d; bi = c; } }
+      if (bi > 0) { labels[i] = bi; counts[bi]++; }
+    }
+    // keep pens that have at least 0.2 % of the picture, closest to paper first
+    const minCount = N * 0.002;
+    const order = [];
+    for (let c = 1; c < centres.length; c++) if (counts[c] >= minCount) order.push(c);
+    order.sort((a, b) => cdist(centres[a], paper) - cdist(centres[b], paper));
+    const remap = new Int8Array(centres.length).fill(-1);
+    order.forEach((c, i) => { remap[c] = i; });
+    for (let i = 0; i < N; i++) if (labels[i] > 0) labels[i] = remap[labels[i]];
+    return { colors: order.map(c => centres[c].map(Math.round)), labels };
+  }
+
+  // ------------------------------------------------------------ whole pipeline
+  const PEN_ANGLES = [45, -45, 0, 90];
+
+  /** Outlines and/or hatching for one darkness map. */
+  function mapToPaths(dk, w, h, mmPerPx, o, hatchLayers) {
     dk = blur(dk, w, h, 1);
     let paths = [];
     const minLen = Math.max(0.6, mmPerPx * 2);
@@ -333,12 +408,43 @@
       }
     }
     if (o.mode === 'hatch' || o.mode === 'both') {
-      paths = paths.concat(hatch(dk, w, h, mmPerPx, o.spacing || 1, minLen));
+      paths = paths.concat(hatch(dk, w, h, mmPerPx, o.spacing || 1, minLen, hatchLayers));
     }
-    // keep everything inside the picture box
-    paths = paths.map(p => p.map(([x, y]) => [Math.min(o.widthMM, Math.max(0, x)), Math.min(heightMM, Math.max(0, y))]));
-    paths = orderPaths(paths, [o.widthMM, heightMM]);
-    return { paths, widthMM: o.widthMM, heightMM };
+    const W = w * mmPerPx, H = h * mmPerPx;
+    paths = paths.map(p => p.map(([x, y]) => [Math.min(W, Math.max(0, x)), Math.min(H, Math.max(0, y))]));
+    return orderPaths(paths, [W, H]);   // every pen starts next to the dot
+  }
+
+  /**
+   * @param {Uint8ClampedArray} rgba  pixels already resized to w x h
+   * @param {object} o  { widthMM, mode: 'outline'|'hatch'|'both', paper: 'light'|'dark',
+   *                      pens (1-4), darkness (-1..1), spacing (mm) }
+   * @returns {{pens:{color:number[], name:string, hex:string, paths:number[][][]}[], widthMM, heightMM}}
+   */
+  function imageToPens(rgba, w, h, o) {
+    const mmPerPx = o.widthMM / w;
+    const heightMM = h * mmPerPx;
+    const darkPaper = o.paper === 'dark';
+    const n = Math.max(1, Math.min(4, Math.round(o.pens || 1)));
+    const pens = [];
+    if (n === 1) {
+      // one pen: draw by brightness (dark ink on light paper, light ink on dark paper)
+      const dk = darknessFromRGBA(rgba, w, h, { invert: darkPaper, darkness: o.darkness || 0 });
+      const color = darkPaper ? [255, 255, 255] : [20, 20, 20];
+      pens.push({ color, paths: mapToPaths(dk, w, h, mmPerPx, o, TONE_LAYERS) });
+    } else {
+      const paper = darkPaper ? [0, 0, 0] : [255, 255, 255];
+      const q = quantize(rgba, w, h, n, paper, o.darkness || 0);
+      q.colors.forEach((color, k) => {
+        const dk = new Float32Array(w * h);
+        for (let i = 0; i < w * h; i++) dk[i] = q.labels[i] === k ? 1 : 0;
+        // solid colour areas: one hatch direction per pen so overlaps stay readable
+        const layers = [{ angle: PEN_ANGLES[k % 4], thr: 0.5 }];
+        pens.push({ color, paths: mapToPaths(dk, w, h, mmPerPx, o, layers) });
+      });
+    }
+    pens.forEach(p => { p.name = colorName(p.color); p.hex = hex(p.color); });
+    return { pens: pens.filter(p => p.paths.length), widthMM: o.widthMM, heightMM };
   }
 
   // ------------------------------------------------------------- time model
@@ -450,59 +556,90 @@
     return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m ${s % 60}s`;
   }
 
+  /** Beep, wait `waitS` seconds, beep, 0.3 s, beep, 15 s (same as the marathon file). */
+  function timedWindow(waitS) {
+    const beep = ['M17', 'M400 S1', 'M1006 S1', 'M1006 A0 B10 L100 C44 D10 M80 E44 F10 N80', 'M1006 W'];
+    return [...beep, `M400 S${waitS} ; waiting ${waitS + 15} s in place`, ...beep, 'M400 P300', ...beep, 'M400 S15'];
+  }
+  const WINDOW_EXTRA_S = 1 + 1 + 0.3 + 1 + 15;
+
   /**
    * Build the full G-code file.
-   * @param {number[][][]} paths  polylines in image mm (x right, y down)
+   * @param {{color:number[], name:string, hex:string, paths:number[][][]}[]} pens
+   *        drawn in this order, with a timed pen-swap window on the dot between pens.
+   *        Paths are polylines in image mm (x right, y down).
    * @param {number} widthMM, heightMM  picture size
    * @param {object} m  machine settings (defaults: MACHINE)
    */
-  function toGcode(paths, widthMM, heightMM, m, name) {
+  function toGcode(pens, widthMM, heightMM, m, name) {
     m = Object.assign({}, MACHINE, m);
     const X = x => m.dotX - widthMM + x;
     const Y = y => m.dotY + heightMM - y;
     const joinTol = 0.3;
+    const penLabel = (p, i) => `PEN ${i + 1} ${p.name.toUpperCase()} (${p.hex})`;
 
-    // body + timing
+    const setupTime = 30 + m.setupWaitS + WINDOW_EXTRA_S + 5;  // homing + setup window
     const body = [];
     const times = [];              // cumulative seconds after each body line
-    let t = 0, cx = m.dotX, cy = m.dotY, strokes = 0, drawLen = 0;
+    let t = setupTime, cx = m.dotX, cy = m.dotY, strokes = 0, drawLen = 0;
     const push = (line, dt) => { t += dt || 0; body.push(line); times.push(t); };
     const zt = moveTime(m.penUpZ - m.penDownZ, m.zFeed);
-    let penDown = false;
-    for (const p of paths) {
-      const sx = X(p[0][0]), sy = Y(p[0][1]);
-      const gap = Math.hypot(sx - cx, sy - cy);
-      if (penDown && gap <= joinTol) {
-        if (gap > 0) push(`G1 X${f2(sx)} Y${f2(sy)} F${m.drawFeed}`, moveTime(gap, m.drawFeed));
-      } else {
-        if (penDown) push(`G1 Z${f2(m.penUpZ)} F${m.zFeed}`, zt);
-        push(`G0 X${f2(sx)} Y${f2(sy)} F${m.travelFeed}`, moveTime(gap, m.travelFeed));
-        push(`G1 Z${f2(m.penDownZ)} F${m.zFeed}`, zt);
-        penDown = true;
-        strokes++;
-      }
-      cx = sx; cy = sy;
-      for (let i = 1; i < p.length; i++) {
-        const nx = X(p[i][0]), ny = Y(p[i][1]);
-        const d = Math.hypot(nx - cx, ny - cy);
-        if (d < 0.01) continue;
-        push(`G1 X${f2(nx)} Y${f2(ny)} F${m.drawFeed}`, moveTime(d, m.drawFeed));
-        drawLen += d;
-        cx = nx; cy = ny;
-      }
-    }
-    if (penDown) push(`G1 Z${f2(m.penUpZ)} F${m.zFeed}`, zt);
+    const perPen = [];
 
-    const setupTime = 30 + 1 + m.setupWaitS + 1 + 0.3 + 1 + 15 + 5; // homing + beeps + windows
-    const total = setupTime + t;
-    const totalMin = s => Math.round((total - s) / 60);
+    pens.forEach((pen, pi) => {
+      if (pi > 0) {
+        // pen swap on the dot, as in the marathon file
+        push(`G1 Z${f2(m.penUpZ + 20)} F1200`, moveTime(20, 1200));
+        push(`G0 X${f2(m.dotX)} Y${f2(m.dotY)} F${m.travelFeed}`, moveTime(Math.hypot(m.dotX - cx, m.dotY - cy), m.travelFeed));
+        push(`G1 Z${f2(m.penDownZ)} F600 ; same height as the setup window: new pen just touches the dot`, moveTime(m.penUpZ + 20, 600));
+        cx = m.dotX; cy = m.dotY;
+        push(`; >>> PEN SWAP WINDOW (timed, the head stays on the dot): loosen pen ${pi},`);
+        push(`;     put in ${penLabel(pen, pi)}, let its tip just touch the dot, tighten.`);
+        push(';     Beep = start, double beep = 15 s left.');
+        const win = timedWindow(m.setupWaitS);
+        win.forEach((l, i) => push(l, i === win.length - 1 ? m.setupWaitS + WINDOW_EXTRA_S : 0));
+        push(`G1 Z${f2(m.penUpZ)} F${m.zFeed}`, zt);
+      }
+      let penStrokes = 0, penLen = 0, penDown = false;
+      const header = body.length;
+      push('');                     // replaced with the pen header below
+      for (const p of pen.paths) {
+        const sx = X(p[0][0]), sy = Y(p[0][1]);
+        const gap = Math.hypot(sx - cx, sy - cy);
+        if (penDown && gap <= joinTol) {
+          if (gap > 0) push(`G1 X${f2(sx)} Y${f2(sy)} F${m.drawFeed}`, moveTime(gap, m.drawFeed));
+        } else {
+          if (penDown) push(`G1 Z${f2(m.penUpZ)} F${m.zFeed}`, zt);
+          push(`G0 X${f2(sx)} Y${f2(sy)} F${m.travelFeed}`, moveTime(gap, m.travelFeed));
+          push(`G1 Z${f2(m.penDownZ)} F${m.zFeed}`, zt);
+          penDown = true;
+          penStrokes++;
+        }
+        cx = sx; cy = sy;
+        for (let i = 1; i < p.length; i++) {
+          const nx = X(p[i][0]), ny = Y(p[i][1]);
+          const d = Math.hypot(nx - cx, ny - cy);
+          if (d < 0.01) continue;
+          push(`G1 X${f2(nx)} Y${f2(ny)} F${m.drawFeed}`, moveTime(d, m.drawFeed));
+          penLen += d;
+          cx = nx; cy = ny;
+        }
+      }
+      if (penDown) push(`G1 Z${f2(m.penUpZ)} F${m.zFeed}`, zt);
+      body[header] = `; ---- ${penLabel(pen, pi)}: ${penStrokes} strokes`;
+      strokes += penStrokes; drawLen += penLen;
+      perPen.push({ strokes: penStrokes, drawLen: penLen });
+    });
+
+    const total = t;
+    const remainMin = s => Math.round((total - s) / 60);
 
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-    for (const p of paths) for (const [x, y] of p) {
+    for (const pen of pens) for (const p of pen.paths) for (const [x, y] of p) {
       minX = Math.min(minX, X(x)); maxX = Math.max(maxX, X(x));
       minY = Math.min(minY, Y(y)); maxY = Math.max(maxY, Y(y));
     }
-    if (!paths.length) { minX = maxX = m.dotX; minY = maxY = m.dotY; }
+    if (!isFinite(minX)) { minX = maxX = m.dotX; minY = maxY = m.dotY; }
 
     const out = [];
     out.push(
@@ -517,6 +654,7 @@
       `; ${name || 'Image'} pen plot - Bambu Lab A1 + rubber-band pen holder`,
       "; start/end routines from the pen-plotter maker's design guide",
       `; nozzle X ${minX.toFixed(1)}..${maxX.toFixed(1)}  Y ${minY.toFixed(1)}..${maxY.toFixed(1)}; dot at nozzle X${m.dotX.toFixed(1)} Y${m.dotY.toFixed(1)}`,
+      `; pens in order: ${pens.map((p, i) => `${i + 1} ${p.name} ${p.hex}`).join(', ') || 'none'}`,
       ...START_SOUND,
       'M1002 gcode_claim_action : 4',
       'G28 ; home all axes - pen holder must be RAISED',
@@ -524,45 +662,39 @@
       'G90',
       'G1 Z5.00 F1200 ; head at drawing height',
       'M400',
-      `M73 P0 R${totalMin(0)}`,
+      `M73 P0 R${remainMin(0)}`,
       `G1 X${f2(m.dotX)} Y${f2(m.dotY)} F3600 ; pen over the dot position`,
       'M400',
       '; >>> SETUP WINDOW (timed, the head stays here; a pause would park it at the chute):',
-      ';     LOWER THE PEN HOLDER with the pen loose, slide the paper so the DOT is under the pen,',
+      `;     LOWER THE PEN HOLDER with ${pens.length > 1 ? penLabel(pens[0], 0) : 'the pen'} loose, slide the paper so the DOT is under the pen,`,
       ';     fix the paper with magnets, then let the pen tip just touch the dot and tighten.',
       ';     Beep = start, double beep = 15 s left.',
-      'M17', 'M400 S1', 'M1006 S1', 'M1006 A0 B10 L100 C44 D10 M80 E44 F10 N80', 'M1006 W',
-      `M400 S${m.setupWaitS} ; waiting ${m.setupWaitS + 15} s in place`,
-      'M17', 'M400 S1', 'M1006 S1', 'M1006 A0 B10 L100 C44 D10 M80 E44 F10 N80', 'M1006 W',
-      'M400 P300',
-      'M17', 'M400 S1', 'M1006 S1', 'M1006 A0 B10 L100 C44 D10 M80 E44 F10 N80', 'M1006 W',
-      'M400 S15',
+      ...timedWindow(m.setupWaitS),
       'G92 Z0 ; this height = pen just touching the paper = Z 0 (no pressing)',
       'M400',
       `G1 Z${f2(m.penUpZ)} F1200 ; lift the pen before moving to the drawing`,
       'M400',
       'M1002 gcode_claim_action : 0',
-      ';===== End of Pen-Plotter setup =================',
-      `; ---- PEN 1: ${strokes} strokes`
+      ';===== End of Pen-Plotter setup ================='
     );
     // body with M73 progress updates every whole percent
     let lastP = 0;
     for (let i = 0; i < body.length; i++) {
       out.push(body[i]);
-      const pct = Math.floor(((setupTime + times[i]) / total) * 100);
+      const pct = Math.floor((times[i] / total) * 100);
       if (pct > lastP && pct < 100) {
         lastP = pct;
-        out.push(`M73 P${pct} R${totalMin(setupTime + times[i])}`);
+        out.push(`M73 P${pct} R${remainMin(times[i])}`);
       }
     }
     out.push('M73 P100 R0', ...END_BLOCK, '');
     return {
       gcode: out.join('\n'),
-      stats: { strokes, drawLen, seconds: total, minX, maxX, minY, maxY, lines: out.length }
+      stats: { strokes, drawLen, seconds: total, minX, maxX, minY, maxY, lines: out.length, perPen }
     };
   }
 
-  const api = { MACHINE, darknessFromRGBA, blur, traceContours, simplify, hatch, orderPaths, imageToPaths, toGcode, fmtTime };
+  const api = { MACHINE, darknessFromRGBA, blur, traceContours, simplify, hatch, orderPaths, quantize, imageToPens, toGcode, fmtTime, colorName };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.PenPlotter = api;
 })(typeof window !== 'undefined' ? window : globalThis);
