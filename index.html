@@ -88,6 +88,24 @@
   .legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 6px; vertical-align: -1px; border-radius: 2px; }
   .legend .l-dot::before { background: var(--dot); border-radius: 50%; }
   .legend .l-area::before { border: 1px dashed #9a9a9a; }
+  .penlist li { flex-wrap: wrap; }
+  .penlist select { font: inherit; font-size: 13px; padding: 3px 4px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+  .penlist li.off { color: var(--muted); }
+  .penlist li.off .sw { opacity: .4; }
+  .viewbar .seg.n3 { width: 300px; grid-template-columns: repeat(3, 1fr); }
+  @media (max-width: 520px) { .viewbar .seg.n3 { width: 100%; } }
+  .paintbar { display: grid; gap: 8px; margin-bottom: 10px; }
+  .paintbar[hidden] { display: none; }
+  .brushes { display: grid; grid-template-columns: repeat(5, 1fr); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .brushes button { border: 0; border-right: 1px solid var(--line); background: #fff; padding: 8px 2px; font: inherit; font-size: 13px; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 3px; }
+  .brushes button:last-child { border-right: 0; }
+  .brushes button i { width: 14px; height: 14px; border-radius: 50%; background: var(--c); border: 1px solid rgba(0,0,0,.2); }
+  .brushes button.on { background: var(--ink); color: #fff; }
+  .paintrow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px; color: var(--muted); }
+  .paintrow input { flex: 1; min-width: 90px; accent-color: var(--accent); }
+  .paintrow button { border: 1px solid var(--line); background: #fff; border-radius: 8px; padding: 5px 10px; font: inherit; font-size: 13px; cursor: pointer; }
+  .paintrow button:disabled { opacity: .45; cursor: not-allowed; }
+  .stage.painting #overlay { pointer-events: auto; touch-action: none; cursor: none; }
 </style>
 </head>
 <body>
@@ -141,6 +159,9 @@
         <button data-mode="both">Both</button>
       </div>
       <div class="hint" id="modeHint">Traces the edges. Best for logos, drawings and text.</div>
+      <div class="hint">Want shading in some parts and lines in others?
+        <button class="linkbtn" id="goPaint">Paint areas on the preview</button>
+        <span id="styleByPen" hidden>or set a style per colour under Pens.</span></div>
     </div>
 
     <div class="step">
@@ -189,13 +210,27 @@
 
   <section class="panel">
     <div class="viewbar">
-      <div class="seg n2" id="view">
+      <div class="seg n3" id="view">
         <button data-view="drawing" class="on">Drawing</button>
         <button data-view="toolpath">Toolpath</button>
+        <button data-view="paint">Paint areas</button>
       </div>
       <div class="hint" id="viewHint">How the finished drawing will look.</div>
     </div>
-    <div class="stage">
+    <div class="paintbar" id="paintbar" hidden>
+      <div class="brushes" id="brushes">
+        <button data-brush="1" class="on" style="--c:#2f5bd3"><i></i>Outlines</button>
+        <button data-brush="2" style="--c:#e8a33d"><i></i>Shading</button>
+        <button data-brush="3" style="--c:#8e3fd8"><i></i>Both</button>
+        <button data-brush="4" style="--c:#e0533f"><i></i>Nothing</button>
+        <button data-brush="0" style="--c:#fff"><i></i>Eraser</button>
+      </div>
+      <div class="paintrow">
+        <label for="brushSize">Brush</label><input id="brushSize" type="range" min="2" max="40" step="1" value="10"><output id="brushOut"></output>
+        <button id="undoPaint" disabled>Undo</button><button id="clearPaint" disabled>Clear</button>
+      </div>
+    </div>
+    <div class="stage" id="stage">
       <canvas id="preview" width="1000" height="1000"></canvas>
       <canvas id="overlay" width="1000" height="1000"></canvas>
       <div class="busy" id="busy">Working…</div>
@@ -234,12 +269,13 @@
     hatch: 'Fills dark areas with lines, denser where it is darker. Good for photos.',
     both: 'Outlines plus shading inside.'
   };
+  const MODE_NAMES = { outline: 'Outlines', hatch: 'Shading', both: 'Both' };
   const machineFields = ['dotX', 'dotY', 'drawFeed', 'travelFeed', 'penUpZ', 'setupWaitS'];
 
   const sliderFields = ['width', 'detail', 'darkness', 'spacing'];
   const DEFAULTS = { mode: 'outline', paper: 'light', pens: 1 };
 
-  const state = { penColors: [], img: null, src: null, rot: 0, flipX: false, flipY: false, name: 'image', mode: DEFAULTS.mode, paper: DEFAULTS.paper, pens: DEFAULTS.pens, result: null, view: 'drawing', at: Infinity, playing: false };
+  const state = { penColors: [], penStyles: [], mask: null, maskM: null, painted: false, brush: 1, img: null, src: null, rot: 0, flipX: false, flipY: false, name: 'image', mode: DEFAULTS.mode, paper: DEFAULTS.paper, pens: DEFAULTS.pens, result: null, view: 'drawing', at: Infinity, playing: false };
   machineFields.forEach(k => { $(k).value = P.MACHINE[k]; });
 
   // ------------------------------------------------------------ remembered settings
@@ -250,7 +286,7 @@
   function saveSettings() {
     const data = {
       machine: {}, sliders: {},
-      mode: state.mode, paper: state.paper, pens: state.pens, penColors: state.penColors
+      mode: state.mode, paper: state.paper, pens: state.pens, penColors: state.penColors, penStyles: state.penStyles
     };
     machineFields.forEach(k => { data.machine[k] = $(k).value; });
     sliderFields.forEach(k => { data.sliders[k] = $(k).value; });
@@ -272,13 +308,17 @@
       const hex = v => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v);
       state.penColors = data.penColors.filter(pc => pc && hex(pc.from) && hex(pc.to)).map(pc => ({ from: pc.from, to: pc.to }));
     }
+    if (Array.isArray(data.penStyles)) {
+      state.penStyles = data.penStyles.filter(ps => ps && /^#[0-9a-f]{6}$/i.test(ps.from) && P.REGION_MODES.indexOf(ps.mode) > 0)
+        .map(ps => ({ from: ps.from, mode: ps.mode }));
+    }
   }
   function resetSettings() {
     try { localStorage.removeItem(STORE_KEY); } catch (e) { /* ignore */ }
     machineFields.forEach(k => { $(k).value = P.MACHINE[k]; });
     sliderFields.forEach(k => { $(k).value = $(k).defaultValue; });
     wantedWidth = $('width').value;
-    Object.assign(state, DEFAULTS, { penColors: [] });
+    Object.assign(state, DEFAULTS, { penColors: [], penStyles: [] });
     syncButtons();
     clampWidth(); labels(); schedule();
   }
@@ -321,7 +361,10 @@
     const d = +$('darkness').value;
     $('darknessOut').textContent = d === 0 ? 'Normal' : (d > 0 ? '+' : '') + Math.round(d * 100) + '%';
     $('spacingOut').textContent = (+$('spacing').value).toFixed(1) + ' mm';
-    $('spacingStep').hidden = state.mode === 'outline';
+    $('spacingStep').hidden = state.mode === 'outline' && !state.painted &&
+      !(state.pens > 1 && state.penStyles.some(ps => ps.mode === 'hatch' || ps.mode === 'both'));
+    $('styleByPen').hidden = state.pens === 1;
+    $('brushOut').textContent = $('brushSize').value + ' mm';
     $('modeHint').textContent = MODE_HINTS[state.mode];
     $('pensHint').textContent = state.pens === 1
       ? (state.paper === 'dark' ? 'One light pen: the light parts of the image get drawn.' : 'One dark pen: the dark parts of the image get drawn.')
@@ -338,6 +381,7 @@
       if (!img.naturalWidth) return;
       state.src = img;
       state.rot = 0; state.flipX = false; state.flipY = false;   // a new image starts upright
+      newMask(img);
       $('drop').innerHTML = `<strong>${escapeHtml(file.name)}</strong><br>${img.naturalWidth} × ${img.naturalHeight} px — click to change`;
       applyOrientation();
     };
@@ -360,6 +404,8 @@
     ctx.scale(state.flipX ? -1 : 1, state.flipY ? -1 : 1);  // mirror as seen on screen
     ctx.rotate(state.rot * Math.PI / 180);
     ctx.drawImage(src, -w / 2, -h / 2, w, h);
+    // the painted areas stay with the source image: this maps mask pixels to the turned picture
+    state.maskM = ctx.getTransform().translate(-w / 2, -h / 2).scale(w / state.mask.width, h / state.mask.height);
     state.img = c;
     [...$('tools').children].forEach(b => {
       b.disabled = false;
@@ -427,6 +473,154 @@
   });
   $('autoColors').addEventListener('click', () => { state.penColors = []; schedule(); });
 
+  // ------------------------------------------------------------ style per colour
+  const PEN_STYLES = [['', 'Style as above'], ['outline', 'Outlines'], ['hatch', 'Shading'], ['both', 'Both'], ['none', 'Leave out']];
+  $('penlist').addEventListener('change', e => {
+    const sel = e.target.closest('select.pstyle'); if (!sel) return;
+    const from = sel.dataset.from;
+    state.penStyles = state.penStyles.filter(ps => ps.from !== from);
+    if (sel.value) state.penStyles.push({ from, mode: sel.value });
+    labels(); schedule();
+  });
+
+  // ------------------------------------------------------------ paint areas
+  // The painted style per area lives in a small canvas that matches the source image, so it
+  // follows rotate/flip. Each style is painted in its own colour and read back as a number:
+  // 0 = not painted (style above), 1 = outlines, 2 = shading, 3 = both, 4 = nothing.
+  const BRUSH_RGB = [null, [47, 91, 211], [232, 163, 61], [142, 63, 216], [224, 83, 63]];
+  const undo = [];
+  function newMask(img) {
+    const k = Math.min(1, 800 / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(img.naturalWidth * k)); c.height = Math.max(1, Math.round(img.naturalHeight * k));
+    state.mask = c; state.painted = false; undo.length = 0;
+    paintButtons();
+  }
+  function paintButtons() {
+    $('undoPaint').disabled = !undo.length;
+    $('clearPaint').disabled = !state.painted;
+  }
+  // painted style per pixel of a w x h copy of the (turned) picture
+  function regionsAt(w, h) {
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.imageSmoothingEnabled = false;
+    ctx.setTransform(new DOMMatrix().scale(w / state.img.width, h / state.img.height).multiply(state.maskM));
+    ctx.drawImage(state.mask, 0, 0);
+    const d = ctx.getImageData(0, 0, w, h).data, out = new Uint8Array(w * h);
+    let any = false;
+    for (let i = 0; i < w * h; i++) {
+      if (d[i * 4 + 3] < 128) continue;
+      let bi = 1, bd = Infinity;
+      for (let b = 1; b < BRUSH_RGB.length; b++) {
+        const c3 = BRUSH_RGB[b], dd = (d[i * 4] - c3[0]) ** 2 + (d[i * 4 + 1] - c3[1]) ** 2 + (d[i * 4 + 2] - c3[2]) ** 2;
+        if (dd < bd) { bd = dd; bi = b; }
+      }
+      out[i] = bi; any = true;
+    }
+    return any ? out : null;
+  }
+  // canvas -> picture pixels -> mask pixels
+  function maskPoint(e) {
+    const ov = $('overlay'), r = ov.getBoundingClientRect();
+    const cx = (e.clientX - r.left) * ov.width / r.width, cy = (e.clientY - r.top) * ov.height / r.height;
+    const pic = view.pic;
+    const ox = (cx - pic.left) / pic.w * state.img.width, oy = (cy - pic.top) / pic.h * state.img.height;
+    const q = state.maskM.inverse().transformPoint(new DOMPoint(ox, oy));
+    return { cx, cy, x: q.x, y: q.y };
+  }
+  function brushMaskPx() {
+    const picPx = +$('brushSize').value / state.result.widthMM * state.img.width;   // in picture pixels
+    return picPx / Math.hypot(state.maskM.a, state.maskM.b);
+  }
+  let stroke = null, hover = null;
+  function dab(a, b) {
+    const ctx = state.mask.getContext('2d');
+    ctx.globalCompositeOperation = state.brush ? 'source-over' : 'destination-out';
+    const c = BRUSH_RGB[state.brush] || [0, 0, 0];
+    ctx.strokeStyle = ctx.fillStyle = `rgb(${c})`;
+    ctx.lineWidth = brushMaskPx(); ctx.lineCap = ctx.lineJoin = 'round';
+    if (!a) { ctx.beginPath(); ctx.arc(b.x, b.y, ctx.lineWidth / 2, 0, Math.PI * 2); ctx.fill(); }
+    else { ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }
+    ctx.globalCompositeOperation = 'source-over';
+  }
+  const canPaint = () => state.view === 'paint' && state.result && state.img && view && view.pic;
+  $('overlay').addEventListener('pointerdown', e => {
+    if (!canPaint()) return;
+    e.preventDefault();
+    $('overlay').setPointerCapture(e.pointerId);
+    const ctx = state.mask.getContext('2d');
+    undo.push({ data: ctx.getImageData(0, 0, state.mask.width, state.mask.height), painted: state.painted });
+    if (undo.length > 15) undo.shift();
+    const pt = maskPoint(e);
+    stroke = pt; hover = pt;
+    dab(null, pt);
+    if (state.brush) state.painted = true;
+    drawPaint();
+  });
+  $('overlay').addEventListener('pointermove', e => {
+    if (!canPaint()) return;
+    const pt = maskPoint(e);
+    hover = pt;
+    if (stroke) { dab(stroke, pt); stroke = pt; }
+    drawPaint();
+  });
+  const endStroke = () => {
+    if (!stroke) return;
+    stroke = null;
+    paintButtons(); labels(); schedule();
+  };
+  $('overlay').addEventListener('pointerup', endStroke);
+  $('overlay').addEventListener('pointercancel', endStroke);
+  $('overlay').addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') { hover = null; drawPaint(); } });
+  $('brushes').addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    state.brush = +b.dataset.brush;
+    [...$('brushes').children].forEach(x => x.classList.toggle('on', x === b));
+  });
+  $('brushSize').addEventListener('input', () => { labels(); drawPaint(); });
+  $('undoPaint').addEventListener('click', () => {
+    const u = undo.pop(); if (!u) return;
+    state.mask.getContext('2d').putImageData(u.data, 0, 0);
+    state.painted = u.painted;
+    paintButtons(); labels(); drawPaint(); schedule();
+  });
+  $('clearPaint').addEventListener('click', () => {
+    const ctx = state.mask.getContext('2d');
+    undo.push({ data: ctx.getImageData(0, 0, state.mask.width, state.mask.height), painted: state.painted });
+    ctx.clearRect(0, 0, state.mask.width, state.mask.height);
+    state.painted = false;
+    paintButtons(); labels(); drawPaint(); schedule();
+  });
+  $('goPaint').addEventListener('click', () => {
+    setView('paint');
+    $('stage').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  });
+  // painted areas on top of the drawing, plus the brush outline
+  function drawPaint() {
+    const ov = $('overlay'), ctx = ov.getContext('2d');
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, ov.width, ov.height);
+    if (!canPaint()) return;
+    const pic = view.pic;
+    ctx.globalAlpha = 0.4;
+    ctx.setTransform(new DOMMatrix().translate(pic.left, pic.top).scale(pic.w / state.img.width, pic.h / state.img.height).multiply(state.maskM));
+    ctx.drawImage(state.mask, 0, 0);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = '#2f5bd3'; ctx.lineWidth = 2; ctx.setLineDash([4, 3]);
+    ctx.strokeRect(pic.left, pic.top, pic.w, pic.h);
+    ctx.setLineDash([]);
+    if (hover) {
+      const rad = +$('brushSize').value / 2 * view.s;
+      ctx.lineWidth = 3; ctx.strokeStyle = '#fff';
+      ctx.beginPath(); ctx.arc(hover.cx, hover.cy, rad, 0, Math.PI * 2); ctx.stroke();
+      ctx.lineWidth = 1.5; ctx.strokeStyle = '#1d1d1f';
+      ctx.beginPath(); ctx.arc(hover.cx, hover.cy, rad, 0, Math.PI * 2); ctx.stroke();
+    }
+  }
+
   // ------------------------------------------------------------ processing
   let timer = null;
   function schedule() {
@@ -454,6 +648,8 @@
 
     const r = P.imageToPens(rgba, w, h, {
       widthMM, mode: state.mode, paper: state.paper, pens: state.pens,
+      regions: state.painted ? regionsAt(w, h) : null,
+      penStyles: state.penStyles.map(ps => ({ from: P.parseHex(ps.from), mode: ps.mode })),
       penColors: state.penColors.map(pc => ({ from: P.parseHex(pc.from), to: P.parseHex(pc.to) })),
       darkness: +$('darkness').value, spacing: +$('spacing').value
     });
@@ -486,7 +682,11 @@
     const cv = $('preview'), ctx = cv.getContext('2d');
     const m = machine();
     // show the reachable area in machine coordinates
-    const ax0 = P.MACHINE.minX, ax1 = Math.max(m.dotX, ax0 + 10), ay0 = m.dotY, ay1 = P.MACHINE.maxY;
+    let ax0 = P.MACHINE.minX, ax1 = Math.max(m.dotX, ax0 + 10), ay0 = m.dotY, ay1 = P.MACHINE.maxY;
+    // while painting, zoom in on the picture so it is big enough to paint on (also on a phone)
+    if (state.view === 'paint' && state.result && state.img) {
+      ax0 = m.dotX - state.result.widthMM; ax1 = m.dotX; ay1 = m.dotY + state.result.heightMM;
+    }
     const pad = 30;
     const s = Math.min((cv.width - 2 * pad) / (ax1 - ax0), (cv.width - 2 * pad) / (ay1 - ay0));
     cv.height = Math.round((ay1 - ay0) * s + 2 * pad);
@@ -506,6 +706,7 @@
     const toolpath = ready && state.view === 'toolpath';
     if (ready && !toolpath) {
       const X = x => m.dotX - res.widthMM + x, Y = y => m.dotY + res.heightMM - y;
+      view.pic = { left: px(X(0)), top: py(Y(0)), w: res.widthMM * s, h: res.heightMM * s };
       // faint original underneath
       if (state.paper === 'light') {
         ctx.globalAlpha = 0.1;
@@ -544,7 +745,9 @@
     $('player').hidden = !toolpath;
     $('viewHint').textContent = state.view === 'toolpath'
       ? 'Every move in plotting order. Dashed red lines are pen-up moves. Drag the slider or press play.'
-      : 'How the finished drawing will look.';
+      : state.view === 'paint'
+        ? `Paint over the picture to choose how each part is drawn. Unpainted parts use the style under 4. Style (${MODE_NAMES[state.mode]}).`
+        : 'How the finished drawing will look.';
     $('legend').innerHTML = '<span class="l-dot">Alignment dot</span><span class="l-area">Area the pen can reach</span>' +
       (toolpath ? '<span class="l-travel">Pen up, moving</span><span class="l-head">Pen position</span>' : '');
     drawHead();
@@ -571,10 +774,17 @@
           parts.map(([k, label, c]) => `<span style="--c:${c}">${label} <b>${short(st.split[k])}</b></span>`).join('') + '</div>'
         : '';
       $('download').disabled = st.strokes === 0;
+      const styleSel = pen => state.pens === 1 ? '' :
+        `<select class="pstyle" data-from="${pen.detectedHex}" title="How this colour is drawn">` +
+        PEN_STYLES.map(([v, label]) => `<option value="${v}"${(pen.styled ? pen.mode : '') === v ? ' selected' : ''}>${label}</option>`).join('') +
+        '</select>';
       $('penlist').innerHTML = res.pens.map((pen, i) =>
         `<li><input type="color" class="sw" value="${pen.hex}" data-from="${pen.detectedHex}" title="Change pen ${i + 1}'s colour">` +
         `Pen ${i + 1}: <b>${pen.name}</b>${pen.picked ? ' <span class="tag">picked</span>' : ''}` +
-        `<small>${short(st.perPen[i].seconds)} · ${st.perPen[i].strokes.toLocaleString()} strokes</small></li>`).join('');
+        `<small>${short(st.perPen[i].seconds)} · ${st.perPen[i].strokes.toLocaleString()} strokes</small>${styleSel(pen)}</li>`).join('') +
+        (res.skipped || []).map(pen =>
+        `<li class="off"><input type="color" class="sw" value="${pen.hex}" data-from="${pen.detectedHex}" disabled>` +
+        `<b>${pen.name}</b><small>not drawn</small>${styleSel(pen)}</li>`).join('');
       $('pickHint').hidden = false;
       $('autoColors').hidden = !state.penColors.length;
     } else {
@@ -623,6 +833,7 @@
   function drawHead() {
     const ov = $('overlay'), ctx = ov.getContext('2d');
     ctx.clearRect(0, 0, ov.width, ov.height);
+    if (state.view === 'paint') { drawPaint(); return; }
     const res = state.result;
     if (!res || !state.img || state.view !== 'toolpath' || !view) return;
     const st = res.stats, mv = res.moves, n = mv.length / 8, t = clampAt();
@@ -661,10 +872,16 @@
 
   $('view').addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return;
-    state.view = b.dataset.view;
-    [...$('view').children].forEach(x => x.classList.toggle('on', x === b));
-    stop(); draw();
+    setView(b.dataset.view);
   });
+  function setView(v) {
+    state.view = v;
+    [...$('view').children].forEach(x => x.classList.toggle('on', x.dataset.view === v));
+    $('paintbar').hidden = v !== 'paint';
+    $('stage').classList.toggle('painting', v === 'paint');
+    hover = null;
+    stop(); draw();
+  }
   $('scrub').addEventListener('input', () => {
     stop();
     const res = state.result; if (!res) return;
