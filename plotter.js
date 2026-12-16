@@ -742,6 +742,16 @@
       '; total filament weight [g] : 0.00',
       '; HEADER_BLOCK_END',
       '',
+      // Bambu firmware only runs what sits between EXECUTABLE_BLOCK_START and _END;
+      // without these markers the printer reports "print complete" straight away.
+      '; CONFIG_BLOCK_START',
+      '; printer_model = Bambu Lab A1',
+      '; nozzle_diameter = 0.4',
+      '; filament_type = PLA',
+      '; layer_height = 0.2',
+      '; CONFIG_BLOCK_END',
+      '',
+      '; EXECUTABLE_BLOCK_START',
       `; ${name || 'Image'} pen plot - Bambu Lab A1 + rubber-band pen holder`,
       "; start/end routines from the pen-plotter maker's design guide",
       `; nozzle X ${minX.toFixed(1)}..${maxX.toFixed(1)}  Y ${minY.toFixed(1)}..${maxY.toFixed(1)}; dot at nozzle X${m.dotX.toFixed(1)} Y${m.dotY.toFixed(1)}`,
@@ -778,7 +788,7 @@
         out.push(`M73 P${pct} R${remainMin(times[i])}`);
       }
     }
-    out.push('M73 P100 R0', ...END_BLOCK, '');
+    out.push('M73 P100 R0', ...END_BLOCK, '; EXECUTABLE_BLOCK_END', '');
     return {
       gcode: out.join('\n'),
       stats: { strokes, drawLen, seconds: total, minX, maxX, minY, maxY, lines: out.length, perPen, split, swaps, setupTime },
