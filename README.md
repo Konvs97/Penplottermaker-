@@ -24,7 +24,12 @@ Or open `index.html` in a browser with `plotter.js` next to it. Images never lea
    style above, and Undo/Clear are next to the brush size. Painting works with a finger on a phone too.
    With 2+ pens you can also set a style per colour in the pen list (for example: blue background as
    outlines only, or left out). Painted areas win over the colour's style, which wins over the style above.
-5. Set the width, detail and darkness, check the preview, and click **Download G-code**.
+5. Set the width, detail and darkness, check the preview, and click **Download for A1 (.gcode.3mf)**.
+   Copy the file to the top level of the SD card and start it from the printer screen. On a Mac,
+   Finder also writes a hidden twin named `._<name>` that the printer lists as well; picking it makes
+   the printer say "print complete" or "could not parse" straight away. Remove the twins with
+   `dot_clean -m "/Volumes/NO NAME"` (use your card's name) or just pick the name without `._`.
+   **Plain .gcode instead** still gives the bare G-code.
    Above the preview, **Toolpath** shows every move in plotting order (dashed red = pen up).
    Drag the slider or press play to watch the plot, with the pen position and what it is doing.
    Under the preview: the estimated plot time, when it would finish if you start now, a time
