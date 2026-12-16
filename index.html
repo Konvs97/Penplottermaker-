@@ -202,7 +202,9 @@
     </div>
 
     <div class="step">
-      <button id="download" disabled>Download G-code</button>
+      <button id="download" disabled>Download for A1 (.gcode.3mf)</button>
+      <div class="hint">Copy it to the top level of the SD card. On a Mac, Finder also writes a hidden twin named "._…" that the printer lists too: never pick that one.
+        <button class="linkbtn" id="downloadPlain">Plain .gcode instead</button></div>
       <div class="hint">Your settings and pen colours are saved in this browser for next time.
         <button class="linkbtn" id="resetSettings">Reset to defaults</button></div>
     </div>
@@ -918,14 +920,21 @@
     raf = requestAnimationFrame(tick);
   });
 
-  $('download').addEventListener('click', () => {
-    if (!state.result) return;
-    const blob = new Blob([state.result.gcode], { type: 'text/plain' });
+  function saveBlob(blob, ext) {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = state.name.replace(/[^\w.-]+/g, '_') + '_A1.gcode';
+    a.download = state.name.replace(/[^\w.-]+/g, '_') + '_A1' + ext;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+  $('download').addEventListener('click', () => {
+    if (!state.result) return;
+    const zip = PenPlotter.toGcode3mf(state.result.gcode, state.result.stats.seconds);
+    saveBlob(new Blob([zip], { type: 'application/octet-stream' }), '.gcode.3mf');
+  });
+  $('downloadPlain').addEventListener('click', () => {
+    if (!state.result) return;
+    saveBlob(new Blob([state.result.gcode], { type: 'text/plain' }), '.gcode');
   });
 
   $('resetSettings').addEventListener('click', () => {
