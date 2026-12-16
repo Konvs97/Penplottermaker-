@@ -377,6 +377,61 @@
     return out;
   }
 
+  /**
+   * Narrow strips that join two places of the same big wide shape (the cream between the
+   * letters of a logo cut out of a box) belong to that shape: drawn as a centre line they
+   * would let the letter holes run into each other. Such strips are given back to the shape.
+   * Returns whether any thin pixels are left.
+   */
+  function keepBridges(thinMask, bin, w, h, maxHalf) {
+    const n = w * h, lab = new Int32Array(n).fill(-1), area = [], box = [];
+    const stack = [];
+    // label the wide shapes
+    for (let s = 0; s < n; s++) {
+      if (!bin[s] || thinMask[s] || lab[s] >= 0) continue;
+      const L = area.length; area.push(0); const b = [w, h, 0, 0]; box.push(b);
+      lab[s] = L; stack.push(s);
+      while (stack.length) {
+        const i = stack.pop(), x = i % w, y = (i - x) / w;
+        area[L]++; if (x < b[0]) b[0] = x; if (y < b[1]) b[1] = y; if (x > b[2]) b[2] = x; if (y > b[3]) b[3] = y;
+        for (const [dx, dy] of NB) {
+          const xx = x + dx, yy = y + dy, j = yy * w + xx;
+          if (xx >= 0 && yy >= 0 && xx < w && yy < h && bin[j] && !thinMask[j] && lab[j] < 0) { lab[j] = L; stack.push(j); }
+        }
+      }
+    }
+    const bigArea = 60 * maxHalf * maxHalf, seen = new Uint8Array(n), comp = [];
+    let left = false;
+    for (let s = 0; s < n; s++) {
+      if (!thinMask[s] || seen[s]) continue;
+      comp.length = 0; stack.push(s); seen[s] = 1;
+      const touch = new Set();
+      let cx0 = w, cy0 = h, cx1 = -1, cy1 = -1;
+      while (stack.length) {
+        const i = stack.pop(), x = i % w, y = (i - x) / w;
+        comp.push(i);
+        for (const [dx, dy] of NB) {
+          const xx = x + dx, yy = y + dy, j = yy * w + xx;
+          if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+          if (thinMask[j]) { if (!seen[j]) { seen[j] = 1; stack.push(j); } }
+          else if (lab[j] >= 0) {
+            touch.add(lab[j]);
+            if (x < cx0) cx0 = x; if (y < cy0) cy0 = y; if (x > cx1) cx1 = x; if (y > cy1) cy1 = y;
+          }
+        }
+      }
+      let give = false;
+      if (touch.size === 1) {
+        const L = touch.values().next().value, b = box[L];
+        // touches the shape in places far apart (both ends), lies inside it, shape is big
+        give = area[L] >= bigArea && Math.hypot(cx1 - cx0, cy1 - cy0) > 2 * maxHalf + 1 &&
+          comp.every(i => { const x = i % w, y = (i - x) / w; return x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3]; });
+      }
+      if (give) for (const i of comp) thinMask[i] = 0; else left = true;
+    }
+    return left;
+  }
+
   /** Flood-fill the cores (notCore == 0); cores under minArea pixels, or thinner than minThick px on average, are dropped. */
   function dropSmallCores(notCore, w, h, minArea, minThick) {
     const seen = new Uint8Array(w * h), stack = [], comp = [];
@@ -420,12 +475,13 @@
     const thinMask = new Uint8Array(n);
     let any = false;
     for (let i = 0; i < n; i++) if (bin[i] && toCore[i] > maxHalf + 1) { thinMask[i] = 1; any = true; }
-    if (!any) return { thin: thinMask, lines: [], any };
+    if (any) any = keepBridges(thinMask, bin, w, h, maxHalf);
+    if (!any) return { thin: thinMask, bin, lines: [], any };
     // two lines that touch here and there leave pin-holes between them; the skeleton would
     // loop around each one and draw a row of beads, so tiny holes are filled first
     const sk = thin(fillPinholes(thinMask, bin, w, h, Math.max(2, Math.round(1.6 * maxHalf * maxHalf))), w, h);
     const lines = traceSkeleton(sk, w, h, Math.max(3, Math.ceil(maxHalf * 2 + 2)));
-    return { thin: thinMask, lines: lines.map(l => smoothLine(l, Math.min(3.5, l.length / 10))), any };   // small loops (dots) keep their size
+    return { thin: thinMask, bin, lines: lines.map(l => smoothLine(l, Math.min(3.5, l.length / 10))), any };   // small loops (dots) keep their size
   }
 
   // ---------------------------------------------------------------- hatching
@@ -689,9 +745,12 @@
       let edges = dk;
       if (lineMM > 0) {
         const st = splitStrokes(sharp, dk, w, h, lineMM / mmPerPx / 2);
+        edges = new Float32Array(dk);
+        const n = w * h;
+        // the blur would close narrow gaps of ink (the cream between two letters), so letters
+        // ran into each other; ink in the sharp map always stays ink
+        for (let i = 0; i < n; i++) if (st.bin[i] && edges[i] < 0.55) edges[i] = 0.55;
         if (st.any) {
-          edges = new Float32Array(dk);
-          const n = w * h;
           for (let i = 0; i < n; i++) if (st.thin[i] && (!sm.mixed || sm.out[i])) edges[i] = 0;
           for (const line of st.lines) add(line, minLen, Math.max(tol, 0.5));
           // a thin line is already drawn once; shading it too would only smear it
