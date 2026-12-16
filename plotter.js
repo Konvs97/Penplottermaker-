@@ -801,13 +801,30 @@
         styles.forEach((st, i) => { const d = cdist(st.from, c); if (d < bd) { bd = d; bi = i; } });
         return bi >= 0 && REGION_MODES.indexOf(styles[bi].mode) > 0 ? styles.splice(bi, 1)[0].mode : o.mode;
       };
+      // The background colour of a poster (the blue behind a blueprint) is not ink: tracing
+      // its edges would draw a second line along both sides of every line on top of it.
+      // A colour that covers most of the picture and most of its border is left out unless
+      // the user sets a style for it.
+      const N = w * h, area = new Array(q.colors.length).fill(0), edge = new Array(q.colors.length).fill(0);
+      let border = 0;
+      for (let i = 0; i < N; i++) {
+        const k = q.labels[i];
+        const x = i % w, onEdge = x === 0 || x === w - 1 || i < w || i >= N - w;
+        if (onEdge) border++;
+        if (k < 0) continue;
+        area[k]++; if (onEdge) edge[k]++;
+      }
       q.colors.forEach((color, k) => {
         const dk = new Float32Array(w * h);
         for (let i = 0; i < w * h; i++) dk[i] = q.labels[i] === k ? 1 : 0;
         // solid colour areas: one hatch direction per pen so overlaps stay readable
         const layers = [{ angle: PEN_ANGLES[k % 4], thr: 0.5 }];
-        const mode = penStyle(color);
-        pens.push({ color, mode, styled: mode !== o.mode, paths: mapToPaths(dk, w, h, mmPerPx, Object.assign({}, o, { mode }), layers) });
+        const background = area[k] > 0.35 * N && edge[k] > 0.5 * border;
+        let mode = penStyle(color);
+        const auto = background && mode === o.mode && !(o.penStyles || []).some(st => cdist(st.from, color) < 70 * 70 * 9);
+        if (auto) mode = 'none';
+        pens.push({ color, mode, background: auto, styled: mode !== o.mode,
+          paths: mapToPaths(dk, w, h, mmPerPx, Object.assign({}, o, { mode }), layers) });
       });
     }
     // Pen colours the user picked: {from: detected colour, to: pen colour}.

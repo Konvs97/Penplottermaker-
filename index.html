@@ -802,7 +802,7 @@
         `<small>${short(st.perPen[i].seconds)} · ${st.perPen[i].strokes.toLocaleString()} strokes</small>${styleSel(pen)}</li>`).join('') +
         (res.skipped || []).map(pen =>
         `<li class="off"><input type="color" class="sw" value="${pen.hex}" data-from="${pen.detectedHex}" disabled>` +
-        `<b>${pen.name}</b><small>not drawn</small>${styleSel(pen)}</li>`).join('');
+        `<b>${pen.name}</b><small>${pen.background ? 'background, not drawn' : 'not drawn'}</small>${styleSel(pen)}</li>`).join('');
       $('pickHint').hidden = false;
       $('autoColors').hidden = !state.penColors.length;
     } else {
