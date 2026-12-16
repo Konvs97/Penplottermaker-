@@ -796,7 +796,114 @@
     };
   }
 
-  const api = { MACHINE, darknessFromRGBA, blur, traceContours, simplify, hatch, orderPaths, quantize, imageToPens, REGION_MODES, toGcode, fmtTime, colorName, parseHex };
+
+  // ---------------------------------------------------------------- .gcode.3mf
+  /* The A1 prints from SD card / Bambu Studio as a .gcode.3mf: a zip holding
+     Metadata/plate_1.gcode plus a few small files, laid out like the
+     nyc_marathon_A1_blue_only.gcode.3mf that printed. Entries are stored, not compressed. */
+  function md5hex(bytes) {
+    const K = [], S = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
+    for (let i = 0; i < 64; i++) K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296) >>> 0;
+    const n = bytes.length, padLen = (((n + 8) >> 6) + 1) << 6;
+    const buf = new Uint8Array(padLen); buf.set(bytes); buf[n] = 0x80;
+    const dv = new DataView(buf.buffer);
+    dv.setUint32(padLen - 8, (n * 8) >>> 0, true); dv.setUint32(padLen - 4, Math.floor(n / 536870912), true);
+    let a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+    for (let off = 0; off < padLen; off += 64) {
+      let A = a0, B = b0, C = c0, D = d0;
+      for (let i = 0; i < 64; i++) {
+        let F, g;
+        if (i < 16) { F = (B & C) | (~B & D); g = i; }
+        else if (i < 32) { F = (D & B) | (~D & C); g = (5 * i + 1) % 16; }
+        else if (i < 48) { F = B ^ C ^ D; g = (3 * i + 5) % 16; }
+        else { F = C ^ (B | ~D); g = (7 * i) % 16; }
+        F = (F + A + K[i] + dv.getUint32(off + g * 4, true)) >>> 0;
+        A = D; D = C; C = B;
+        const r = S[(i >> 4) * 4 + (i % 4)];
+        B = (B + ((F << r) | (F >>> (32 - r)))) >>> 0;
+      }
+      a0 = (a0 + A) >>> 0; b0 = (b0 + B) >>> 0; c0 = (c0 + C) >>> 0; d0 = (d0 + D) >>> 0;
+    }
+    return [a0, b0, c0, d0].map(v => [0, 8, 16, 24].map(sh => ((v >>> sh) & 255).toString(16).padStart(2, '0')).join('')).join('');
+  }
+
+  let CRC_TABLE;
+  function crc32(bytes) {
+    if (!CRC_TABLE) {
+      CRC_TABLE = new Uint32Array(256);
+      for (let i = 0; i < 256; i++) { let c = i; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; CRC_TABLE[i] = c >>> 0; }
+    }
+    let c = 0xffffffff;
+    for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 255] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  }
+
+  /** Minimal zip writer (stored entries). files: [{name, data: Uint8Array}] */
+  function zipStore(files) {
+    const enc = new TextEncoder(), parts = [], central = [];
+    let offset = 0;
+    const DOS_TIME = 0, DOS_DATE = (2026 - 1980) << 9 | 1 << 5 | 1;
+    for (const f of files) {
+      const name = enc.encode(f.name), crc = crc32(f.data), size = f.data.length;
+      const h = new DataView(new ArrayBuffer(30));
+      h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x800, true);
+      h.setUint16(8, 0, true); h.setUint16(10, DOS_TIME, true); h.setUint16(12, DOS_DATE, true);
+      h.setUint32(14, crc, true); h.setUint32(18, size, true); h.setUint32(22, size, true);
+      h.setUint16(26, name.length, true); h.setUint16(28, 0, true);
+      parts.push(new Uint8Array(h.buffer), name, f.data);
+      const c = new DataView(new ArrayBuffer(46));
+      c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x800, true);
+      c.setUint16(10, 0, true); c.setUint16(12, DOS_TIME, true); c.setUint16(14, DOS_DATE, true);
+      c.setUint32(16, crc, true); c.setUint32(20, size, true); c.setUint32(24, size, true);
+      c.setUint16(28, name.length, true); c.setUint32(42, offset, true);
+      central.push(new Uint8Array(c.buffer), name);
+      offset += 30 + name.length + size;
+    }
+    const cdSize = central.reduce((s, p) => s + p.length, 0);
+    const e = new DataView(new ArrayBuffer(22));
+    e.setUint32(0, 0x06054b50, true); e.setUint16(8, files.length, true); e.setUint16(10, files.length, true);
+    e.setUint32(12, cdSize, true); e.setUint32(16, offset, true);
+    const all = [...parts, ...central, new Uint8Array(e.buffer)];
+    const out = new Uint8Array(all.reduce((s, p) => s + p.length, 0));
+    let o = 0; for (const p of all) { out.set(p, o); o += p.length; }
+    return out;
+  }
+
+  const BLANK_PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAIAAABMXPacAAAAwklEQVR42u3RMQEAAAzCMPybBhnbkUpoUp0WCwAAEAAAAgBAAAAIAAABACAAAAQAgAAAEAAAAgBAAAAIAAABACAAAAQAgAAAEAAAAgBAAAAIAAABACAAAAQAgAAAEAAAAgBAAAAIAAABACAAAAQAAAABACAAAAQAgAAAEAAAAgBAAAAIAAABACAAAAQAgAAAEAAAAgBAAAAIAAABACAAAAQAgAAAEAAAAgBAAAAIAAABACAAAAQAgAAAEAAAAgBAAD40lOlLMgbApgMAAAAASUVORK5CYII=';
+  const b64 = s => typeof Buffer !== 'undefined' ? new Uint8Array(Buffer.from(s, 'base64')) : Uint8Array.from(atob(s), ch => ch.charCodeAt(0));
+
+  /**
+   * Pack G-code into a Bambu .gcode.3mf.
+   * @param {string} gcode  output of toGcode
+   * @param {number} seconds  estimated time
+   * @param {Uint8Array} [png]  plate thumbnail; a blank one if left out
+   */
+  function toGcode3mf(gcode, seconds, png) {
+    const enc = new TextEncoder();
+    const g = enc.encode(gcode);
+    png = png || b64(BLANK_PNG_B64);
+    const xml = '<?xml version="1.0" encoding="UTF-8"?>\n';
+    const text = {
+      '[Content_Types].xml': xml + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">\n <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>\n <Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>\n <Default Extension="png" ContentType="image/png"/>\n <Default Extension="gcode" ContentType="text/x.gcode"/>\n</Types>',
+      '_rels/.rels': xml + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\n <Relationship Target="/3D/3dmodel.model" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>\n <Relationship Target="/Metadata/plate_1.png" Id="rel-2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail"/>\n</Relationships>',
+      '3D/3dmodel.model': xml + '<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:BambuStudio="http://schemas.bambulab.com/package/2021">\n <metadata name="Application">BambuStudio-02.06.00.51</metadata>\n <metadata name="BambuStudio:3mfVersion">1</metadata>\n <resources>\n </resources>\n <build/>\n</model>',
+      'Metadata/_rels/model_settings.config.rels': xml + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\n <Relationship Target="/Metadata/plate_1.gcode" Id="rel-1" Type="http://schemas.bambulab.com/package/2021/gcode"/>\n</Relationships>',
+      'Metadata/model_settings.config': xml + '<config>\n  <plate>\n    <metadata key="plater_id" value="1"/>\n    <metadata key="plater_name" value=""/>\n    <metadata key="locked" value="false"/>\n    <metadata key="filament_map_mode" value="Auto For Flush"/>\n    <metadata key="filament_maps" value="1"/>\n    <metadata key="gcode_file" value="Metadata/plate_1.gcode"/>\n    <metadata key="thumbnail_file" value="Metadata/plate_1.png"/>\n  </plate>\n</config>',
+      'Metadata/slice_info.config': xml + '<config>\n  <header>\n    <header_item key="X-BBL-Client-Type" value="slicer"/>\n    <header_item key="X-BBL-Client-Version" value="02.06.00.51"/>\n  </header>\n  <plate>\n    <metadata key="index" value="1"/>\n    <metadata key="extruder_type" value="0"/>\n    <metadata key="nozzle_volume_type" value="0"/>\n    <metadata key="printer_model_id" value="N2S"/>\n    <metadata key="nozzle_diameters" value="0.4"/>\n    <metadata key="timelapse_type" value="0"/>\n' +
+        `    <metadata key="prediction" value="${Math.round(seconds || 0)}"/>\n` +
+        '    <metadata key="weight" value="0.00"/>\n    <metadata key="outside" value="false"/>\n    <metadata key="support_used" value="false"/>\n    <metadata key="label_object_enabled" value="false"/>\n    <metadata key="filament_maps" value="1"/>\n    <filament id="1" tray_info_idx="GFA00" type="PLA" color="#FFFFFF" used_m="0.00" used_g="0.00" group_id="0" nozzle_diameter="0.40" volume_type="Standard" used_for_object="true" used_for_support="false"/>\n    <nozzle id="0" extruder_id="1" nozzle_diameter="0.4" volume_type="Standard"/>\n  </plate>\n</config>',
+      'Metadata/filament_sequence.json': '{"plate_1":{"nozzle_sequence":[0],"optimal_assignment":[0],"sequence":[1]}}'
+    };
+    const files = Object.entries(text).map(([name, t]) => ({ name, data: enc.encode(t) }));
+    files.push(
+      { name: 'Metadata/plate_1.gcode', data: g },
+      { name: 'Metadata/plate_1.gcode.md5', data: enc.encode(md5hex(g).toUpperCase()) },
+      { name: 'Metadata/plate_1.png', data: png }
+    );
+    return zipStore(files);
+  }
+
+  const api = { MACHINE, darknessFromRGBA, blur, traceContours, simplify, hatch, orderPaths, quantize, imageToPens, REGION_MODES, toGcode, toGcode3mf, md5hex, fmtTime, colorName, parseHex };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.PenPlotter = api;
 })(typeof window !== 'undefined' ? window : globalThis);
