@@ -415,7 +415,7 @@
     // A line that is only just too wide in a few spots (two close lines that merge here and
     // there) would come out as a row of little outlined blobs. Only cores big enough to be a
     // real shape count; the rest stays a single line.
-    dropSmallCores(notCore, w, h, Math.max(4, Math.round(2 * maxHalf * maxHalf)), 1.6);
+    dropSmallCores(notCore, w, h, Math.max(4, Math.round(2 * maxHalf * maxHalf)), 2.2);
     const toCore = distanceMap(notCore, w, h);
     const thinMask = new Uint8Array(n);
     let any = false;
@@ -423,7 +423,7 @@
     if (!any) return { thin: thinMask, lines: [], any };
     // two lines that touch here and there leave pin-holes between them; the skeleton would
     // loop around each one and draw a row of beads, so tiny holes are filled first
-    const sk = thin(fillPinholes(thinMask, bin, w, h, Math.max(2, Math.round(maxHalf * maxHalf))), w, h);
+    const sk = thin(fillPinholes(thinMask, bin, w, h, Math.max(2, Math.round(1.6 * maxHalf * maxHalf))), w, h);
     const lines = traceSkeleton(sk, w, h, Math.max(3, Math.ceil(maxHalf * 2 + 2)));
     return { thin: thinMask, lines: lines.map(l => smoothLine(l, Math.min(3.5, l.length / 10))), any };   // small loops (dots) keep their size
   }
