@@ -728,11 +728,14 @@
     const sharp = dk;         // thin lines are found before the blur, which would fade them out
     dk = blur(dk, w, h, 1);
     let paths = [];
-    const minLen = Math.max(0.6, mmPerPx * 2);
+    // the picture may be sampled finer than the chosen Detail (so close lines stay apart);
+    // how small a feature is kept and how much lines are simplified still follow Detail
+    const dm = Math.max(mmPerPx, o.detailMM || 0);
+    const minLen = Math.max(0.6, dm * 2);
     const sm = styleMasks(w, h, o);
     let hatAllow = sm.mixed ? sm.hat : null;
     if (sm.out) {
-      const tol = Math.max(0.08, mmPerPx * 0.35) / mmPerPx; // in px
+      const tol = Math.max(0.08, dm * 0.35) / mmPerPx; // in px
       const add = (line, minL, tl) => {
         const pieces = sm.mixed ? clipToMask(line, sm.out, w, h) : [line];
         for (const piece of pieces) {
