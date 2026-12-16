@@ -423,8 +423,9 @@
       let give = false;
       if (touch.size === 1) {
         const L = touch.values().next().value, b = box[L];
-        // touches the shape in places far apart (both ends), lies inside it, shape is big
-        give = area[L] >= bigArea && Math.hypot(cx1 - cx0, cy1 - cy0) > 2 * maxHalf + 1 &&
+        // lies inside a big shape and either joins it in places far apart (both ends) or is
+        // only a small notch of it (the tip of the V in an M), shape is big
+        give = area[L] >= bigArea && (Math.hypot(cx1 - cx0, cy1 - cy0) > 2 * maxHalf + 1 || comp.length <= 16 * maxHalf * maxHalf) &&
           comp.every(i => { const x = i % w, y = (i - x) / w; return x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3]; });
       }
       if (give) for (const i of comp) thinMask[i] = 0; else left = true;
@@ -466,7 +467,7 @@
     const dist = distanceMap(bin, w, h);
     // wide shapes: everything within reach of a pixel that lies deeper than maxHalf
     const notCore = new Uint8Array(n);
-    for (let i = 0; i < n; i++) notCore[i] = dist[i] > maxHalf + 0.01 ? 0 : 1;
+    for (let i = 0; i < n; i++) notCore[i] = dist[i] > maxHalf + 0.75 ? 0 : 1;
     // A line that is only just too wide in a few spots (two close lines that merge here and
     // there) would come out as a row of little outlined blobs. Only cores big enough to be a
     // real shape count; the rest stays a single line.
