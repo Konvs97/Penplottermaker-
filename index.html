@@ -164,6 +164,12 @@
         <span id="styleByPen" hidden>or set a style per colour under Pens.</span></div>
     </div>
 
+    <div class="step" id="lineStep">
+      <label for="lineWidth">Single lines up to</label>
+      <div class="row"><input id="lineWidth" type="range" min="0" max="3" step="0.1" value="1.2"><output id="lineWidthOut"></output></div>
+      <div class="hint">Lines thinner than this are drawn once, down the middle, so line art stays crisp. Wider shapes get their outline traced. Off = trace both edges of every line.</div>
+    </div>
+
     <div class="step">
       <label for="width">5. Size (width)</label>
       <div class="row"><input id="width" type="range" min="20" max="185" step="1" value="150"><output id="widthOut"></output></div>
@@ -281,7 +287,7 @@
   const MODE_NAMES = { outline: 'Outlines', hatch: 'Shading', both: 'Both' };
   const machineFields = ['dotX', 'dotY', 'drawFeed', 'travelFeed', 'penUpZ', 'setupWaitS'];
 
-  const sliderFields = ['width', 'detail', 'darkness', 'spacing'];
+  const sliderFields = ['width', 'detail', 'darkness', 'spacing', 'lineWidth'];
   const DEFAULTS = { mode: 'outline', paper: 'light', pens: 1 };
 
   const state = { penColors: [], penStyles: [], mask: null, maskM: null, painted: false, brush: 1, img: null, src: null, rot: 0, flipX: false, flipY: false, name: 'image', mode: DEFAULTS.mode, paper: DEFAULTS.paper, pens: DEFAULTS.pens, result: null, view: 'drawing', at: Infinity, playing: false };
@@ -370,6 +376,9 @@
     const d = +$('darkness').value;
     $('darknessOut').textContent = d === 0 ? 'Normal' : (d > 0 ? '+' : '') + Math.round(d * 100) + '%';
     $('spacingOut').textContent = (+$('spacing').value).toFixed(1) + ' mm';
+    $('lineWidthOut').textContent = +$('lineWidth').value > 0 ? (+$('lineWidth').value).toFixed(1) + ' mm' : 'Off';
+    $('lineStep').hidden = state.mode === 'hatch' && !state.painted &&
+      !(state.pens > 1 && state.penStyles.some(ps => ps.mode === 'outline' || ps.mode === 'both'));
     $('spacingStep').hidden = state.mode === 'outline' && !state.painted &&
       !(state.pens > 1 && state.penStyles.some(ps => ps.mode === 'hatch' || ps.mode === 'both'));
     $('styleByPen').hidden = state.pens === 1;
@@ -660,7 +669,7 @@
       regions: state.painted ? regionsAt(w, h) : null,
       penStyles: state.penStyles.map(ps => ({ from: P.parseHex(ps.from), mode: ps.mode })),
       penColors: state.penColors.map(pc => ({ from: P.parseHex(pc.from), to: P.parseHex(pc.to) })),
-      darkness: +$('darkness').value, spacing: +$('spacing').value
+      darkness: +$('darkness').value, spacing: +$('spacing').value, lineWidth: +$('lineWidth').value
     });
     const g = P.toGcode(r.pens, r.widthMM, r.heightMM, machine(), state.name);
     stop();

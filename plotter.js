@@ -196,6 +196,169 @@
     return L;
   }
 
+  // ------------------------------------------------------- single-line strokes
+  // Line art (a drawing made of thin lines) should be drawn with ONE pen stroke down the
+  // middle of each line. Tracing the edges of a thin line gives two strokes side by side,
+  // which a pen turns into a thick, muddy smear. So thin parts are found and drawn as
+  // centre lines; only shapes wider than `maxHalf * 2` pixels keep their outline.
+
+  /** Chamfer (3-4) distance from each set pixel to the nearest unset pixel (or the border), in px. */
+  function distanceMap(bin, w, h) {
+    const d = new Float32Array(w * h);
+    for (let i = 0; i < w * h; i++) d[i] = bin[i] ? 1e9 : 0;
+    const at = (x, y) => (x < 0 || y < 0 || x >= w || y >= h) ? 0 : d[y * w + x];
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      if (!d[i]) continue;
+      d[i] = Math.min(d[i], at(x - 1, y) + 3, at(x - 1, y - 1) + 4, at(x, y - 1) + 3, at(x + 1, y - 1) + 4);
+    }
+    for (let y = h - 1; y >= 0; y--) for (let x = w - 1; x >= 0; x--) {
+      const i = y * w + x;
+      if (!d[i]) continue;
+      d[i] = Math.min(d[i], at(x + 1, y) + 3, at(x + 1, y + 1) + 4, at(x, y + 1) + 3, at(x - 1, y + 1) + 4);
+    }
+    for (let i = 0; i < w * h; i++) d[i] /= 3;
+    return d;
+  }
+
+  // neighbour order P2..P9 of Zhang-Suen: N, NE, E, SE, S, SW, W, NW
+  const NB = [[0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1]];
+
+  /** Zhang-Suen thinning (in place) to a one-pixel-wide, 8-connected skeleton. */
+  function thin(img, w, h) {
+    const get = (x, y) => (x < 0 || y < 0 || x >= w || y >= h) ? 0 : img[y * w + x];
+    let todo = [];
+    for (let i = 0; i < w * h; i++) if (img[i]) todo.push(i);
+    const p = new Array(8);
+    for (let changed = true; changed;) {
+      changed = false;
+      for (let step = 0; step < 2; step++) {
+        const del = [];
+        for (const i of todo) {
+          const x = i % w, y = (i - x) / w;
+          let B = 0;
+          for (let k = 0; k < 8; k++) { p[k] = get(x + NB[k][0], y + NB[k][1]); B += p[k]; }
+          if (B < 2 || B > 6) continue;
+          let A = 0;
+          for (let k = 0; k < 8; k++) if (!p[k] && p[(k + 1) % 8]) A++;
+          if (A !== 1) continue;
+          if (step === 0 ? (p[0] && p[2] && p[4]) || (p[2] && p[4] && p[6])
+                         : (p[0] && p[2] && p[6]) || (p[0] && p[4] && p[6])) continue;
+          del.push(i);
+        }
+        if (del.length) changed = true;
+        for (const i of del) img[i] = 0;
+        todo = todo.filter(i => img[i]);
+      }
+    }
+    // Zhang-Suen leaves little corners and triangles on diagonal lines. Remove every pixel
+    // whose set neighbours all touch each other (taking it away cannot split the line), until
+    // each pixel of a plain line has exactly two neighbours and only real forks have more.
+    const touch = (a, b) => Math.abs(NB[a][0] - NB[b][0]) <= 1 && Math.abs(NB[a][1] - NB[b][1]) <= 1;
+    for (let pass = 0, changed = true; changed && pass < 6; pass++) {
+      changed = false;
+      for (const i of todo) {
+        if (!img[i]) continue;
+        const x = i % w, y = (i - x) / w;
+        const on = [];
+        for (let k = 0; k < 8; k++) if (get(x + NB[k][0], y + NB[k][1])) on.push(k);
+        if (on.length < 2) continue;                       // keep line ends
+        // count groups of neighbours that touch each other
+        const grp = on.map((_, j) => j);
+        const root = j => (grp[j] === j ? j : (grp[j] = root(grp[j])));
+        for (let a = 0; a < on.length; a++) for (let b = a + 1; b < on.length; b++) {
+          if (touch(on[a], on[b])) grp[root(a)] = root(b);
+        }
+        let groups = 0;
+        for (let j = 0; j < on.length; j++) if (root(j) === j) groups++;
+        if (groups === 1) { img[i] = 0; changed = true; }
+      }
+      todo = todo.filter(i => img[i]);
+    }
+    return img;
+  }
+
+  /** Follow a one-pixel skeleton into polylines (pixel units), split at junctions. */
+  function traceSkeleton(sk, w, h, spurPx) {
+    const deg = new Uint8Array(w * h);
+    const nbrs = i => {
+      const x = i % w, y = (i - x) / w, out = [];
+      for (const [dx, dy] of NB) {
+        const xx = x + dx, yy = y + dy;
+        if (xx >= 0 && yy >= 0 && xx < w && yy < h && sk[yy * w + xx]) out.push(yy * w + xx);
+      }
+      return out;
+    };
+    const px = [];
+    for (let i = 0; i < w * h; i++) if (sk[i]) { px.push(i); deg[i] = nbrs(i).length; }
+    const seen = new Set();
+    const key = (a, b) => a < b ? a * 4194304 + b : b * 4194304 + a;   // fits in a double for images up to 4M px
+    const walk = (a, b) => {
+      const ids = [a, b];
+      seen.add(key(a, b));
+      let prev = a, cur = b;
+      while (deg[cur] === 2) {
+        const nx = nbrs(cur).find(n => n !== prev && !seen.has(key(cur, n)));
+        if (nx === undefined) break;
+        seen.add(key(cur, nx));
+        ids.push(nx); prev = cur; cur = nx;
+      }
+      return ids;
+    };
+    const lines = [];
+    for (const i of px) {
+      if (deg[i] === 2) continue;
+      if (deg[i] === 0) { lines.push([i, i]); continue; }       // a lone dot
+      for (const n of nbrs(i)) if (!seen.has(key(i, n))) lines.push(walk(i, n));
+    }
+    for (const i of px) {                                         // closed loops (no ends, no junctions)
+      if (deg[i] !== 2) continue;
+      for (const n of nbrs(i)) if (!seen.has(key(i, n))) lines.push(walk(i, n));
+    }
+    // short twigs sticking out of a junction are thinning noise, not part of the drawing
+    const out = lines.filter(ids => {
+      const a = deg[ids[0]], b = deg[ids[ids.length - 1]];
+      return !(ids.length <= spurPx && ((a === 1 && b >= 3) || (b === 1 && a >= 3)));
+    });
+    return out.map(ids => ids.map(i => [i % w, Math.floor(i / w)]));
+  }
+
+  /** Light smoothing that keeps the ends in place (pixel staircases -> straight/curved lines). */
+  function smoothLine(pts, passes) {
+    for (let k = 0; k < passes && pts.length > 2; k++) {
+      const out = [pts[0]];
+      for (let i = 1; i < pts.length - 1; i++) {
+        out.push([(pts[i - 1][0] + 2 * pts[i][0] + pts[i + 1][0]) / 4, (pts[i - 1][1] + 2 * pts[i][1] + pts[i + 1][1]) / 4]);
+      }
+      out.push(pts[pts.length - 1]);
+      pts = out;
+    }
+    return pts;
+  }
+
+  /**
+   * Split the ink into thin strokes and wide shapes. A pixel is ink when it is at least half
+   * dark in the sharp map or in the blurred one (the blur alone loses lines 1-2 px wide).
+   * maxHalf: half of the widest line (px) that is still drawn as one stroke.
+   * Returns { thin: mask of thin-stroke pixels, lines: centre lines (px), any }.
+   */
+  function splitStrokes(sharp, soft, w, h, maxHalf) {
+    const n = w * h, bin = new Uint8Array(n);
+    for (let i = 0; i < n; i++) bin[i] = sharp[i] >= 0.5 || soft[i] >= 0.5 ? 1 : 0;
+    const dist = distanceMap(bin, w, h);
+    // wide shapes: everything within reach of a pixel that lies deeper than maxHalf
+    const notCore = new Uint8Array(n);
+    for (let i = 0; i < n; i++) notCore[i] = dist[i] > maxHalf + 0.01 ? 0 : 1;
+    const toCore = distanceMap(notCore, w, h);
+    const thinMask = new Uint8Array(n);
+    let any = false;
+    for (let i = 0; i < n; i++) if (bin[i] && toCore[i] > maxHalf + 1) { thinMask[i] = 1; any = true; }
+    if (!any) return { thin: thinMask, lines: [], any };
+    const sk = thin(thinMask.slice(), w, h);
+    const lines = traceSkeleton(sk, w, h, Math.max(3, Math.ceil(maxHalf * 2 + 2)));
+    return { thin: thinMask, lines: lines.map(l => smoothLine(l, 2)), any };
+  }
+
   // ---------------------------------------------------------------- hatching
   /**
    * Hatch lines over dark areas. Darker tones get more layers (cross-hatching).
@@ -437,22 +600,43 @@
 
   /** Outlines and/or hatching for one darkness map. */
   function mapToPaths(dk, w, h, mmPerPx, o, hatchLayers) {
+    const sharp = dk;         // thin lines are found before the blur, which would fade them out
     dk = blur(dk, w, h, 1);
     let paths = [];
     const minLen = Math.max(0.6, mmPerPx * 2);
     const sm = styleMasks(w, h, o);
+    let hatAllow = sm.mixed ? sm.hat : null;
     if (sm.out) {
       const tol = Math.max(0.08, mmPerPx * 0.35) / mmPerPx; // in px
-      for (const line of traceContours(dk, w, h, 0.5)) {
+      const add = (line, minL) => {
         const pieces = sm.mixed ? clipToMask(line, sm.out, w, h) : [line];
         for (const piece of pieces) {
           const s = simplify(piece, tol).map(([x, y]) => [x * mmPerPx + mmPerPx / 2, y * mmPerPx + mmPerPx / 2]);
-          if (s.length >= 2 && pathLength(s) >= minLen) paths.push(s);
+          if (s.length >= 2 && pathLength(s) >= minL) paths.push(s);
+        }
+      };
+      // lines up to o.lineWidth mm wide: one stroke down the middle instead of both edges
+      const lineMM = o.lineWidth == null ? 1.2 : +o.lineWidth;
+      let edges = dk;
+      if (lineMM > 0) {
+        const st = splitStrokes(sharp, dk, w, h, lineMM / mmPerPx / 2);
+        if (st.any) {
+          edges = new Float32Array(dk);
+          const n = w * h;
+          for (let i = 0; i < n; i++) if (st.thin[i] && (!sm.mixed || sm.out[i])) edges[i] = 0;
+          for (const line of st.lines) add(line, minLen);
+          // a thin line is already drawn once; shading it too would only smear it
+          if (sm.hat) {
+            const allow = new Uint8Array(n);
+            for (let i = 0; i < n; i++) allow[i] = (hatAllow ? hatAllow[i] : 1) && !(st.thin[i] && sm.out[i]) ? 1 : 0;
+            hatAllow = allow;
+          }
         }
       }
+      for (const line of traceContours(edges, w, h, 0.5)) add(line, minLen);
     }
     if (sm.hat) {
-      paths = paths.concat(hatch(dk, w, h, mmPerPx, o.spacing || 1, minLen, hatchLayers, sm.mixed ? sm.hat : null));
+      paths = paths.concat(hatch(dk, w, h, mmPerPx, o.spacing || 1, minLen, hatchLayers, hatAllow));
     }
     const W = w * mmPerPx, H = h * mmPerPx;
     paths = paths.map(p => p.map(([x, y]) => [Math.min(W, Math.max(0, x)), Math.min(H, Math.max(0, y))]));
@@ -903,7 +1087,7 @@
     return zipStore(files);
   }
 
-  const api = { MACHINE, darknessFromRGBA, blur, traceContours, simplify, hatch, orderPaths, quantize, imageToPens, REGION_MODES, toGcode, toGcode3mf, md5hex, fmtTime, colorName, parseHex };
+  const api = { MACHINE, darknessFromRGBA, blur, traceContours, splitStrokes, simplify, hatch, orderPaths, quantize, imageToPens, REGION_MODES, toGcode, toGcode3mf, md5hex, fmtTime, colorName, parseHex };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.PenPlotter = api;
 })(typeof window !== 'undefined' ? window : globalThis);
