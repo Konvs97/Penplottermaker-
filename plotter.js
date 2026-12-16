@@ -349,6 +349,24 @@
     return out;
   }
 
+  /** Flood-fill the cores (notCore == 0); cores with fewer than minArea pixels are dropped. */
+  function dropSmallCores(notCore, w, h, minArea) {
+    const seen = new Uint8Array(w * h), stack = [], comp = [];
+    for (let s = 0; s < w * h; s++) {
+      if (notCore[s] || seen[s]) continue;
+      comp.length = 0; stack.push(s); seen[s] = 1;
+      while (stack.length) {
+        const i = stack.pop(); comp.push(i);
+        const x = i % w, y = (i - x) / w;
+        for (const [dx, dy] of NB) {
+          const xx = x + dx, yy = y + dy, j = yy * w + xx;
+          if (xx >= 0 && yy >= 0 && xx < w && yy < h && !notCore[j] && !seen[j]) { seen[j] = 1; stack.push(j); }
+        }
+      }
+      if (comp.length < minArea) for (const i of comp) notCore[i] = 1;
+    }
+  }
+
   /**
    * Split the ink into thin strokes and wide shapes. A pixel is ink when it is at least half
    * dark in the sharp map or in the blurred one (the blur alone loses lines 1-2 px wide).
@@ -362,6 +380,10 @@
     // wide shapes: everything within reach of a pixel that lies deeper than maxHalf
     const notCore = new Uint8Array(n);
     for (let i = 0; i < n; i++) notCore[i] = dist[i] > maxHalf + 0.01 ? 0 : 1;
+    // A line that is only just too wide in a few spots (two close lines that merge here and
+    // there) would come out as a row of little outlined blobs. Only cores big enough to be a
+    // real shape count; the rest stays a single line.
+    dropSmallCores(notCore, w, h, Math.max(6, Math.round(4 * maxHalf * maxHalf * 2)));
     const toCore = distanceMap(notCore, w, h);
     const thinMask = new Uint8Array(n);
     let any = false;
