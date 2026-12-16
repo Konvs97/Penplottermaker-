@@ -196,6 +196,294 @@
     return L;
   }
 
+  // ------------------------------------------------------- single-line strokes
+  // Line art (a drawing made of thin lines) should be drawn with ONE pen stroke down the
+  // middle of each line. Tracing the edges of a thin line gives two strokes side by side,
+  // which a pen turns into a thick, muddy smear. So thin parts are found and drawn as
+  // centre lines; only shapes wider than `maxHalf * 2` pixels keep their outline.
+
+  /** Chamfer (3-4) distance from each set pixel to the nearest unset pixel (or the border), in px. */
+  function distanceMap(bin, w, h) {
+    const d = new Float32Array(w * h);
+    for (let i = 0; i < w * h; i++) d[i] = bin[i] ? 1e9 : 0;
+    const at = (x, y) => (x < 0 || y < 0 || x >= w || y >= h) ? 0 : d[y * w + x];
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      if (!d[i]) continue;
+      d[i] = Math.min(d[i], at(x - 1, y) + 3, at(x - 1, y - 1) + 4, at(x, y - 1) + 3, at(x + 1, y - 1) + 4);
+    }
+    for (let y = h - 1; y >= 0; y--) for (let x = w - 1; x >= 0; x--) {
+      const i = y * w + x;
+      if (!d[i]) continue;
+      d[i] = Math.min(d[i], at(x + 1, y) + 3, at(x + 1, y + 1) + 4, at(x, y + 1) + 3, at(x - 1, y + 1) + 4);
+    }
+    for (let i = 0; i < w * h; i++) d[i] /= 3;
+    return d;
+  }
+
+  // neighbour order P2..P9 of Zhang-Suen: N, NE, E, SE, S, SW, W, NW
+  const NB = [[0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1]];
+
+  /** Zhang-Suen thinning (in place) to a one-pixel-wide, 8-connected skeleton. */
+  function thin(img, w, h) {
+    const get = (x, y) => (x < 0 || y < 0 || x >= w || y >= h) ? 0 : img[y * w + x];
+    let todo = [];
+    for (let i = 0; i < w * h; i++) if (img[i]) todo.push(i);
+    const p = new Array(8);
+    for (let changed = true; changed;) {
+      changed = false;
+      for (let step = 0; step < 2; step++) {
+        const del = [];
+        for (const i of todo) {
+          const x = i % w, y = (i - x) / w;
+          let B = 0;
+          for (let k = 0; k < 8; k++) { p[k] = get(x + NB[k][0], y + NB[k][1]); B += p[k]; }
+          if (B < 2 || B > 6) continue;
+          let A = 0;
+          for (let k = 0; k < 8; k++) if (!p[k] && p[(k + 1) % 8]) A++;
+          if (A !== 1) continue;
+          if (step === 0 ? (p[0] && p[2] && p[4]) || (p[2] && p[4] && p[6])
+                         : (p[0] && p[2] && p[6]) || (p[0] && p[4] && p[6])) continue;
+          del.push(i);
+        }
+        if (del.length) changed = true;
+        for (const i of del) img[i] = 0;
+        todo = todo.filter(i => img[i]);
+      }
+    }
+    // Zhang-Suen leaves little corners and triangles on diagonal lines. Remove every pixel
+    // whose set neighbours all touch each other (taking it away cannot split the line), until
+    // each pixel of a plain line has exactly two neighbours and only real forks have more.
+    const touch = (a, b) => Math.abs(NB[a][0] - NB[b][0]) <= 1 && Math.abs(NB[a][1] - NB[b][1]) <= 1;
+    for (let pass = 0, changed = true; changed && pass < 6; pass++) {
+      changed = false;
+      for (const i of todo) {
+        if (!img[i]) continue;
+        const x = i % w, y = (i - x) / w;
+        const on = [];
+        for (let k = 0; k < 8; k++) if (get(x + NB[k][0], y + NB[k][1])) on.push(k);
+        if (on.length < 2) continue;                       // keep line ends
+        // count groups of neighbours that touch each other
+        const grp = on.map((_, j) => j);
+        const root = j => (grp[j] === j ? j : (grp[j] = root(grp[j])));
+        for (let a = 0; a < on.length; a++) for (let b = a + 1; b < on.length; b++) {
+          if (touch(on[a], on[b])) grp[root(a)] = root(b);
+        }
+        let groups = 0;
+        for (let j = 0; j < on.length; j++) if (root(j) === j) groups++;
+        if (groups === 1) { img[i] = 0; changed = true; }
+      }
+      todo = todo.filter(i => img[i]);
+    }
+    return img;
+  }
+
+  /** Follow a one-pixel skeleton into polylines (pixel units), split at junctions. */
+  function traceSkeleton(sk, w, h, spurPx) {
+    const deg = new Uint8Array(w * h);
+    const nbrs = i => {
+      const x = i % w, y = (i - x) / w, out = [];
+      for (const [dx, dy] of NB) {
+        const xx = x + dx, yy = y + dy;
+        if (xx >= 0 && yy >= 0 && xx < w && yy < h && sk[yy * w + xx]) out.push(yy * w + xx);
+      }
+      return out;
+    };
+    const px = [];
+    for (let i = 0; i < w * h; i++) if (sk[i]) { px.push(i); deg[i] = nbrs(i).length; }
+    const seen = new Set();
+    const key = (a, b) => a < b ? a * 4194304 + b : b * 4194304 + a;   // fits in a double for images up to 4M px
+    const walk = (a, b) => {
+      const ids = [a, b];
+      seen.add(key(a, b));
+      let prev = a, cur = b;
+      while (deg[cur] === 2) {
+        const nx = nbrs(cur).find(n => n !== prev && !seen.has(key(cur, n)));
+        if (nx === undefined) break;
+        seen.add(key(cur, nx));
+        ids.push(nx); prev = cur; cur = nx;
+      }
+      return ids;
+    };
+    const lines = [];
+    for (const i of px) {
+      if (deg[i] === 2) continue;
+      if (deg[i] === 0) { lines.push([i, i]); continue; }       // a lone dot
+      for (const n of nbrs(i)) if (!seen.has(key(i, n))) lines.push(walk(i, n));
+    }
+    for (const i of px) {                                         // closed loops (no ends, no junctions)
+      if (deg[i] !== 2) continue;
+      for (const n of nbrs(i)) if (!seen.has(key(i, n))) lines.push(walk(i, n));
+    }
+    // short twigs sticking out of a junction are thinning noise, not part of the drawing
+    const out = lines.filter(ids => {
+      const a = deg[ids[0]], b = deg[ids[ids.length - 1]];
+      return !(ids.length <= spurPx && ((a === 1 && b >= 3) || (b === 1 && a >= 3)));
+    });
+    return out.map(ids => ids.map(i => [i % w, Math.floor(i / w)]));
+  }
+
+  /**
+   * Gaussian smoothing along the line (sigma in points, about one pixel apart). Takes out the
+   * one-pixel zigzag a skeleton has, so straight lines come out straight and curves even.
+   * Open lines keep their ends where they are; closed loops wrap around.
+   */
+  function smoothLine(pts, sigma) {
+    const n = pts.length;
+    if (n < 3 || sigma <= 0) return pts;
+    const closed = n > 3 && pts[0][0] === pts[n - 1][0] && pts[0][1] === pts[n - 1][1];
+    const R = Math.ceil(sigma * 2.5), wts = [];
+    for (let k = -R; k <= R; k++) wts.push(Math.exp(-(k * k) / (2 * sigma * sigma)));
+    const m = closed ? n - 1 : n, out = [];
+    for (let i = 0; i < m; i++) {
+      // near an open end the window shrinks evenly on both sides, so the end itself stays put
+      const r = closed ? R : Math.min(R, i, m - 1 - i);
+      let sx = 0, sy = 0, sw = 0;
+      for (let k = -r; k <= r; k++) {
+        const q = pts[closed ? (((i + k) % m) + m) % m : i + k], wt = wts[k + R];
+        sx += q[0] * wt; sy += q[1] * wt; sw += wt;
+      }
+      out.push([sx / sw, sy / sw]);
+    }
+    if (closed) out.push(out[0]);
+    return out;
+  }
+
+  /** Fill paper areas fully enclosed by thin-line pixels that are smaller than maxArea. */
+  function fillPinholes(m, bin, w, h, maxArea) {
+    const out = m.slice(), seen = new Uint8Array(w * h), stack = [], comp = [];
+    for (let s = 0; s < w * h; s++) {
+      if (bin[s] || seen[s]) continue;
+      comp.length = 0; stack.push(s); seen[s] = 1;
+      let enclosed = true;
+      while (stack.length) {
+        const i = stack.pop(); comp.push(i);
+        const x = i % w, y = (i - x) / w;
+        if (x === 0 || y === 0 || x === w - 1 || y === h - 1) enclosed = false;
+        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const xx = x + dx, yy = y + dy, j = yy * w + xx;
+          if (xx < 0 || yy < 0 || xx >= w || yy >= h || seen[j]) continue;
+          if (bin[j]) { if (!m[j]) enclosed = false; continue; }   // touches a wide shape: leave it
+          seen[j] = 1; stack.push(j);
+        }
+        if (comp.length > maxArea && !enclosed) break;
+      }
+      // drain what is left of a component we stopped early
+      while (stack.length) { const i = stack.pop(); const x = i % w, y = (i - x) / w;
+        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const xx = x + dx, yy = y + dy, j = yy * w + xx;
+          if (xx >= 0 && yy >= 0 && xx < w && yy < h && !seen[j] && !bin[j]) { seen[j] = 1; stack.push(j); } } }
+      if (enclosed && comp.length <= maxArea) for (const i of comp) out[i] = 1;
+    }
+    return out;
+  }
+
+  /**
+   * Narrow strips that join two places of the same big wide shape (the cream between the
+   * letters of a logo cut out of a box) belong to that shape: drawn as a centre line they
+   * would let the letter holes run into each other. Such strips are given back to the shape.
+   * Returns whether any thin pixels are left.
+   */
+  function keepBridges(thinMask, bin, w, h, maxHalf) {
+    const n = w * h, lab = new Int32Array(n).fill(-1), area = [], box = [];
+    const stack = [];
+    // label the wide shapes
+    for (let s = 0; s < n; s++) {
+      if (!bin[s] || thinMask[s] || lab[s] >= 0) continue;
+      const L = area.length; area.push(0); const b = [w, h, 0, 0]; box.push(b);
+      lab[s] = L; stack.push(s);
+      while (stack.length) {
+        const i = stack.pop(), x = i % w, y = (i - x) / w;
+        area[L]++; if (x < b[0]) b[0] = x; if (y < b[1]) b[1] = y; if (x > b[2]) b[2] = x; if (y > b[3]) b[3] = y;
+        for (const [dx, dy] of NB) {
+          const xx = x + dx, yy = y + dy, j = yy * w + xx;
+          if (xx >= 0 && yy >= 0 && xx < w && yy < h && bin[j] && !thinMask[j] && lab[j] < 0) { lab[j] = L; stack.push(j); }
+        }
+      }
+    }
+    const bigArea = 60 * maxHalf * maxHalf, seen = new Uint8Array(n), comp = [];
+    let left = false;
+    for (let s = 0; s < n; s++) {
+      if (!thinMask[s] || seen[s]) continue;
+      comp.length = 0; stack.push(s); seen[s] = 1;
+      const touch = new Set();
+      let cx0 = w, cy0 = h, cx1 = -1, cy1 = -1;
+      while (stack.length) {
+        const i = stack.pop(), x = i % w, y = (i - x) / w;
+        comp.push(i);
+        for (const [dx, dy] of NB) {
+          const xx = x + dx, yy = y + dy, j = yy * w + xx;
+          if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+          if (thinMask[j]) { if (!seen[j]) { seen[j] = 1; stack.push(j); } }
+          else if (lab[j] >= 0) {
+            touch.add(lab[j]);
+            if (x < cx0) cx0 = x; if (y < cy0) cy0 = y; if (x > cx1) cx1 = x; if (y > cy1) cy1 = y;
+          }
+        }
+      }
+      let give = false;
+      if (touch.size === 1) {
+        const L = touch.values().next().value, b = box[L];
+        // touches the shape in places far apart (both ends), lies inside it, shape is big
+        give = area[L] >= bigArea && Math.hypot(cx1 - cx0, cy1 - cy0) > 2 * maxHalf + 1 &&
+          comp.every(i => { const x = i % w, y = (i - x) / w; return x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3]; });
+      }
+      if (give) for (const i of comp) thinMask[i] = 0; else left = true;
+    }
+    return left;
+  }
+
+  /** Flood-fill the cores (notCore == 0); cores under minArea pixels, or thinner than minThick px on average, are dropped. */
+  function dropSmallCores(notCore, w, h, minArea, minThick) {
+    const seen = new Uint8Array(w * h), stack = [], comp = [];
+    for (let s = 0; s < w * h; s++) {
+      if (notCore[s] || seen[s]) continue;
+      comp.length = 0; stack.push(s); seen[s] = 1;
+      while (stack.length) {
+        const i = stack.pop(); comp.push(i);
+        const x = i % w, y = (i - x) / w;
+        for (const [dx, dy] of NB) {
+          const xx = x + dx, yy = y + dy, j = yy * w + xx;
+          if (xx >= 0 && yy >= 0 && xx < w && yy < h && !notCore[j] && !seen[j]) { seen[j] = 1; stack.push(j); }
+        }
+      }
+      let x0 = w, x1 = 0, y0 = h, y1 = 0;
+      for (const i of comp) { const x = i % w, y = (i - x) / w; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+      // a long core only a pixel or so thick is a line that is just over the limit, not a shape
+      const span = Math.hypot(x1 - x0, y1 - y0) + 1;
+      if (comp.length < minArea || comp.length / span < minThick) for (const i of comp) notCore[i] = 1;
+    }
+  }
+
+  /**
+   * Split the ink into thin strokes and wide shapes. A pixel is ink when it is at least half
+   * dark in the sharp map or in the blurred one (the blur alone loses lines 1-2 px wide).
+   * maxHalf: half of the widest line (px) that is still drawn as one stroke.
+   * Returns { thin: mask of thin-stroke pixels, lines: centre lines (px), any }.
+   */
+  function splitStrokes(sharp, soft, w, h, maxHalf) {
+    const n = w * h, bin = new Uint8Array(n);
+    for (let i = 0; i < n; i++) bin[i] = sharp[i] >= 0.5 || soft[i] >= 0.5 ? 1 : 0;
+    const dist = distanceMap(bin, w, h);
+    // wide shapes: everything within reach of a pixel that lies deeper than maxHalf
+    const notCore = new Uint8Array(n);
+    for (let i = 0; i < n; i++) notCore[i] = dist[i] > maxHalf + 0.01 ? 0 : 1;
+    // A line that is only just too wide in a few spots (two close lines that merge here and
+    // there) would come out as a row of little outlined blobs. Only cores big enough to be a
+    // real shape count; the rest stays a single line.
+    dropSmallCores(notCore, w, h, Math.max(4, Math.round(2 * maxHalf * maxHalf)), 2.2);
+    const toCore = distanceMap(notCore, w, h);
+    const thinMask = new Uint8Array(n);
+    let any = false;
+    for (let i = 0; i < n; i++) if (bin[i] && toCore[i] > maxHalf + 1) { thinMask[i] = 1; any = true; }
+    if (any) any = keepBridges(thinMask, bin, w, h, maxHalf);
+    if (!any) return { thin: thinMask, bin, lines: [], any };
+    // two lines that touch here and there leave pin-holes between them; the skeleton would
+    // loop around each one and draw a row of beads, so tiny holes are filled first
+    const sk = thin(fillPinholes(thinMask, bin, w, h, Math.max(2, Math.round(1.6 * maxHalf * maxHalf))), w, h);
+    const lines = traceSkeleton(sk, w, h, Math.max(3, Math.ceil(maxHalf * 2 + 2)));
+    return { thin: thinMask, bin, lines: lines.map(l => smoothLine(l, Math.min(3.5, l.length / 10))), any };   // small loops (dots) keep their size
+  }
+
   // ---------------------------------------------------------------- hatching
   /**
    * Hatch lines over dark areas. Darker tones get more layers (cross-hatching).
@@ -437,22 +725,46 @@
 
   /** Outlines and/or hatching for one darkness map. */
   function mapToPaths(dk, w, h, mmPerPx, o, hatchLayers) {
+    const sharp = dk;         // thin lines are found before the blur, which would fade them out
     dk = blur(dk, w, h, 1);
     let paths = [];
     const minLen = Math.max(0.6, mmPerPx * 2);
     const sm = styleMasks(w, h, o);
+    let hatAllow = sm.mixed ? sm.hat : null;
     if (sm.out) {
       const tol = Math.max(0.08, mmPerPx * 0.35) / mmPerPx; // in px
-      for (const line of traceContours(dk, w, h, 0.5)) {
+      const add = (line, minL, tl) => {
         const pieces = sm.mixed ? clipToMask(line, sm.out, w, h) : [line];
         for (const piece of pieces) {
-          const s = simplify(piece, tol).map(([x, y]) => [x * mmPerPx + mmPerPx / 2, y * mmPerPx + mmPerPx / 2]);
-          if (s.length >= 2 && pathLength(s) >= minLen) paths.push(s);
+          const s = simplify(piece, tl || tol).map(([x, y]) => [x * mmPerPx + mmPerPx / 2, y * mmPerPx + mmPerPx / 2]);
+          if (s.length >= 2 && pathLength(s) >= minL) paths.push(s);
+        }
+      };
+      // lines up to o.lineWidth mm wide: one stroke down the middle instead of both edges
+      const lineMM = o.lineWidth == null ? 1.2 : +o.lineWidth;
+      let edges = dk;
+      if (lineMM > 0) {
+        const st = splitStrokes(sharp, dk, w, h, lineMM / mmPerPx / 2);
+        edges = new Float32Array(dk);
+        const n = w * h;
+        // the blur would close narrow gaps of ink (the cream between two letters), so letters
+        // ran into each other; ink in the sharp map always stays ink
+        for (let i = 0; i < n; i++) if (st.bin[i] && edges[i] < 0.55) edges[i] = 0.55;
+        if (st.any) {
+          for (let i = 0; i < n; i++) if (st.thin[i] && (!sm.mixed || sm.out[i])) edges[i] = 0;
+          for (const line of st.lines) add(line, minLen, Math.max(tol, 0.5));
+          // a thin line is already drawn once; shading it too would only smear it
+          if (sm.hat) {
+            const allow = new Uint8Array(n);
+            for (let i = 0; i < n; i++) allow[i] = (hatAllow ? hatAllow[i] : 1) && !(st.thin[i] && sm.out[i]) ? 1 : 0;
+            hatAllow = allow;
+          }
         }
       }
+      for (const line of traceContours(edges, w, h, 0.5)) add(smoothLine(line, Math.min(1.5, line.length / 12)), minLen);
     }
     if (sm.hat) {
-      paths = paths.concat(hatch(dk, w, h, mmPerPx, o.spacing || 1, minLen, hatchLayers, sm.mixed ? sm.hat : null));
+      paths = paths.concat(hatch(dk, w, h, mmPerPx, o.spacing || 1, minLen, hatchLayers, hatAllow));
     }
     const W = w * mmPerPx, H = h * mmPerPx;
     paths = paths.map(p => p.map(([x, y]) => [Math.min(W, Math.max(0, x)), Math.min(H, Math.max(0, y))]));
@@ -903,7 +1215,7 @@
     return zipStore(files);
   }
 
-  const api = { MACHINE, darknessFromRGBA, blur, traceContours, simplify, hatch, orderPaths, quantize, imageToPens, REGION_MODES, toGcode, toGcode3mf, md5hex, fmtTime, colorName, parseHex };
+  const api = { MACHINE, darknessFromRGBA, blur, traceContours, splitStrokes, simplify, hatch, orderPaths, quantize, imageToPens, REGION_MODES, toGcode, toGcode3mf, md5hex, fmtTime, colorName, parseHex };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.PenPlotter = api;
 })(typeof window !== 'undefined' ? window : globalThis);
