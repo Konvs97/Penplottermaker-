@@ -349,8 +349,36 @@
     return out;
   }
 
-  /** Flood-fill the cores (notCore == 0); cores with fewer than minArea pixels are dropped. */
-  function dropSmallCores(notCore, w, h, minArea) {
+  /** Fill paper areas fully enclosed by thin-line pixels that are smaller than maxArea. */
+  function fillPinholes(m, bin, w, h, maxArea) {
+    const out = m.slice(), seen = new Uint8Array(w * h), stack = [], comp = [];
+    for (let s = 0; s < w * h; s++) {
+      if (bin[s] || seen[s]) continue;
+      comp.length = 0; stack.push(s); seen[s] = 1;
+      let enclosed = true;
+      while (stack.length) {
+        const i = stack.pop(); comp.push(i);
+        const x = i % w, y = (i - x) / w;
+        if (x === 0 || y === 0 || x === w - 1 || y === h - 1) enclosed = false;
+        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const xx = x + dx, yy = y + dy, j = yy * w + xx;
+          if (xx < 0 || yy < 0 || xx >= w || yy >= h || seen[j]) continue;
+          if (bin[j]) { if (!m[j]) enclosed = false; continue; }   // touches a wide shape: leave it
+          seen[j] = 1; stack.push(j);
+        }
+        if (comp.length > maxArea && !enclosed) break;
+      }
+      // drain what is left of a component we stopped early
+      while (stack.length) { const i = stack.pop(); const x = i % w, y = (i - x) / w;
+        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const xx = x + dx, yy = y + dy, j = yy * w + xx;
+          if (xx >= 0 && yy >= 0 && xx < w && yy < h && !seen[j] && !bin[j]) { seen[j] = 1; stack.push(j); } } }
+      if (enclosed && comp.length <= maxArea) for (const i of comp) out[i] = 1;
+    }
+    return out;
+  }
+
+  /** Flood-fill the cores (notCore == 0); cores under minArea pixels, or thinner than minThick px on average, are dropped. */
+  function dropSmallCores(notCore, w, h, minArea, minThick) {
     const seen = new Uint8Array(w * h), stack = [], comp = [];
     for (let s = 0; s < w * h; s++) {
       if (notCore[s] || seen[s]) continue;
@@ -363,7 +391,11 @@
           if (xx >= 0 && yy >= 0 && xx < w && yy < h && !notCore[j] && !seen[j]) { seen[j] = 1; stack.push(j); }
         }
       }
-      if (comp.length < minArea) for (const i of comp) notCore[i] = 1;
+      let x0 = w, x1 = 0, y0 = h, y1 = 0;
+      for (const i of comp) { const x = i % w, y = (i - x) / w; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+      // a long core only a pixel or so thick is a line that is just over the limit, not a shape
+      const span = Math.hypot(x1 - x0, y1 - y0) + 1;
+      if (comp.length < minArea || comp.length / span < minThick) for (const i of comp) notCore[i] = 1;
     }
   }
 
@@ -383,13 +415,15 @@
     // A line that is only just too wide in a few spots (two close lines that merge here and
     // there) would come out as a row of little outlined blobs. Only cores big enough to be a
     // real shape count; the rest stays a single line.
-    dropSmallCores(notCore, w, h, Math.max(6, Math.round(4 * maxHalf * maxHalf * 2)));
+    dropSmallCores(notCore, w, h, Math.max(4, Math.round(2 * maxHalf * maxHalf)), 1.6);
     const toCore = distanceMap(notCore, w, h);
     const thinMask = new Uint8Array(n);
     let any = false;
     for (let i = 0; i < n; i++) if (bin[i] && toCore[i] > maxHalf + 1) { thinMask[i] = 1; any = true; }
     if (!any) return { thin: thinMask, lines: [], any };
-    const sk = thin(thinMask.slice(), w, h);
+    // two lines that touch here and there leave pin-holes between them; the skeleton would
+    // loop around each one and draw a row of beads, so tiny holes are filled first
+    const sk = thin(fillPinholes(thinMask, bin, w, h, Math.max(2, Math.round(maxHalf * maxHalf))), w, h);
     const lines = traceSkeleton(sk, w, h, Math.max(3, Math.ceil(maxHalf * 2 + 2)));
     return { thin: thinMask, lines: lines.map(l => smoothLine(l, Math.min(3.5, l.length / 10))), any };   // small loops (dots) keep their size
   }
