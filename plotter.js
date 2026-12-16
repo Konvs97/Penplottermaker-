@@ -323,17 +323,30 @@
     return out.map(ids => ids.map(i => [i % w, Math.floor(i / w)]));
   }
 
-  /** Light smoothing that keeps the ends in place (pixel staircases -> straight/curved lines). */
-  function smoothLine(pts, passes) {
-    for (let k = 0; k < passes && pts.length > 2; k++) {
-      const out = [pts[0]];
-      for (let i = 1; i < pts.length - 1; i++) {
-        out.push([(pts[i - 1][0] + 2 * pts[i][0] + pts[i + 1][0]) / 4, (pts[i - 1][1] + 2 * pts[i][1] + pts[i + 1][1]) / 4]);
+  /**
+   * Gaussian smoothing along the line (sigma in points, about one pixel apart). Takes out the
+   * one-pixel zigzag a skeleton has, so straight lines come out straight and curves even.
+   * Open lines keep their ends where they are; closed loops wrap around.
+   */
+  function smoothLine(pts, sigma) {
+    const n = pts.length;
+    if (n < 3 || sigma <= 0) return pts;
+    const closed = n > 3 && pts[0][0] === pts[n - 1][0] && pts[0][1] === pts[n - 1][1];
+    const R = Math.ceil(sigma * 2.5), wts = [];
+    for (let k = -R; k <= R; k++) wts.push(Math.exp(-(k * k) / (2 * sigma * sigma)));
+    const m = closed ? n - 1 : n, out = [];
+    for (let i = 0; i < m; i++) {
+      // near an open end the window shrinks evenly on both sides, so the end itself stays put
+      const r = closed ? R : Math.min(R, i, m - 1 - i);
+      let sx = 0, sy = 0, sw = 0;
+      for (let k = -r; k <= r; k++) {
+        const q = pts[closed ? (((i + k) % m) + m) % m : i + k], wt = wts[k + R];
+        sx += q[0] * wt; sy += q[1] * wt; sw += wt;
       }
-      out.push(pts[pts.length - 1]);
-      pts = out;
+      out.push([sx / sw, sy / sw]);
     }
-    return pts;
+    if (closed) out.push(out[0]);
+    return out;
   }
 
   /**
@@ -356,7 +369,7 @@
     if (!any) return { thin: thinMask, lines: [], any };
     const sk = thin(thinMask.slice(), w, h);
     const lines = traceSkeleton(sk, w, h, Math.max(3, Math.ceil(maxHalf * 2 + 2)));
-    return { thin: thinMask, lines: lines.map(l => smoothLine(l, 2)), any };
+    return { thin: thinMask, lines: lines.map(l => smoothLine(l, Math.min(3.5, l.length / 10))), any };   // small loops (dots) keep their size
   }
 
   // ---------------------------------------------------------------- hatching
@@ -608,10 +621,10 @@
     let hatAllow = sm.mixed ? sm.hat : null;
     if (sm.out) {
       const tol = Math.max(0.08, mmPerPx * 0.35) / mmPerPx; // in px
-      const add = (line, minL) => {
+      const add = (line, minL, tl) => {
         const pieces = sm.mixed ? clipToMask(line, sm.out, w, h) : [line];
         for (const piece of pieces) {
-          const s = simplify(piece, tol).map(([x, y]) => [x * mmPerPx + mmPerPx / 2, y * mmPerPx + mmPerPx / 2]);
+          const s = simplify(piece, tl || tol).map(([x, y]) => [x * mmPerPx + mmPerPx / 2, y * mmPerPx + mmPerPx / 2]);
           if (s.length >= 2 && pathLength(s) >= minL) paths.push(s);
         }
       };
@@ -624,7 +637,7 @@
           edges = new Float32Array(dk);
           const n = w * h;
           for (let i = 0; i < n; i++) if (st.thin[i] && (!sm.mixed || sm.out[i])) edges[i] = 0;
-          for (const line of st.lines) add(line, minLen);
+          for (const line of st.lines) add(line, minLen, Math.max(tol, 0.5));
           // a thin line is already drawn once; shading it too would only smear it
           if (sm.hat) {
             const allow = new Uint8Array(n);
@@ -633,7 +646,7 @@
           }
         }
       }
-      for (const line of traceContours(edges, w, h, 0.5)) add(line, minLen);
+      for (const line of traceContours(edges, w, h, 0.5)) add(smoothLine(line, Math.min(1.5, line.length / 12)), minLen);
     }
     if (sm.hat) {
       paths = paths.concat(hatch(dk, w, h, mmPerPx, o.spacing || 1, minLen, hatchLayers, hatAllow));
