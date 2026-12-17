@@ -423,8 +423,9 @@
       let give = false;
       if (touch.size === 1) {
         const L = touch.values().next().value, b = box[L];
-        // touches the shape in places far apart (both ends), lies inside it, shape is big
-        give = area[L] >= bigArea && Math.hypot(cx1 - cx0, cy1 - cy0) > 2 * maxHalf + 1 &&
+        // lies inside a big shape and either joins it in places far apart (both ends) or is
+        // only a small notch of it (the tip of the V in an M), shape is big
+        give = area[L] >= bigArea && (Math.hypot(cx1 - cx0, cy1 - cy0) > 2 * maxHalf + 1 || comp.length <= 16 * maxHalf * maxHalf) &&
           comp.every(i => { const x = i % w, y = (i - x) / w; return x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3]; });
       }
       if (give) for (const i of comp) thinMask[i] = 0; else left = true;
@@ -466,7 +467,7 @@
     const dist = distanceMap(bin, w, h);
     // wide shapes: everything within reach of a pixel that lies deeper than maxHalf
     const notCore = new Uint8Array(n);
-    for (let i = 0; i < n; i++) notCore[i] = dist[i] > maxHalf + 0.01 ? 0 : 1;
+    for (let i = 0; i < n; i++) notCore[i] = dist[i] > maxHalf + 0.75 ? 0 : 1;
     // A line that is only just too wide in a few spots (two close lines that merge here and
     // there) would come out as a row of little outlined blobs. Only cores big enough to be a
     // real shape count; the rest stays a single line.
@@ -728,11 +729,14 @@
     const sharp = dk;         // thin lines are found before the blur, which would fade them out
     dk = blur(dk, w, h, 1);
     let paths = [];
-    const minLen = Math.max(0.6, mmPerPx * 2);
+    // the picture may be sampled finer than the chosen Detail (so close lines stay apart);
+    // how small a feature is kept and how much lines are simplified still follow Detail
+    const dm = Math.max(mmPerPx, o.detailMM || 0);
+    const minLen = Math.max(0.6, dm * 2);
     const sm = styleMasks(w, h, o);
     let hatAllow = sm.mixed ? sm.hat : null;
     if (sm.out) {
-      const tol = Math.max(0.08, mmPerPx * 0.35) / mmPerPx; // in px
+      const tol = Math.max(0.08, dm * 0.35) / mmPerPx; // in px
       const add = (line, minL, tl) => {
         const pieces = sm.mixed ? clipToMask(line, sm.out, w, h) : [line];
         for (const piece of pieces) {
@@ -801,13 +805,30 @@
         styles.forEach((st, i) => { const d = cdist(st.from, c); if (d < bd) { bd = d; bi = i; } });
         return bi >= 0 && REGION_MODES.indexOf(styles[bi].mode) > 0 ? styles.splice(bi, 1)[0].mode : o.mode;
       };
+      // The background colour of a poster (the blue behind a blueprint) is not ink: tracing
+      // its edges would draw a second line along both sides of every line on top of it.
+      // A colour that covers most of the picture and most of its border is left out unless
+      // the user sets a style for it.
+      const N = w * h, area = new Array(q.colors.length).fill(0), edge = new Array(q.colors.length).fill(0);
+      let border = 0;
+      for (let i = 0; i < N; i++) {
+        const k = q.labels[i];
+        const x = i % w, onEdge = x === 0 || x === w - 1 || i < w || i >= N - w;
+        if (onEdge) border++;
+        if (k < 0) continue;
+        area[k]++; if (onEdge) edge[k]++;
+      }
       q.colors.forEach((color, k) => {
         const dk = new Float32Array(w * h);
         for (let i = 0; i < w * h; i++) dk[i] = q.labels[i] === k ? 1 : 0;
         // solid colour areas: one hatch direction per pen so overlaps stay readable
         const layers = [{ angle: PEN_ANGLES[k % 4], thr: 0.5 }];
-        const mode = penStyle(color);
-        pens.push({ color, mode, styled: mode !== o.mode, paths: mapToPaths(dk, w, h, mmPerPx, Object.assign({}, o, { mode }), layers) });
+        const background = area[k] > 0.35 * N && edge[k] > 0.5 * border;
+        let mode = penStyle(color);
+        const auto = background && mode === o.mode && !(o.penStyles || []).some(st => cdist(st.from, color) < 70 * 70 * 9);
+        if (auto) mode = 'none';
+        pens.push({ color, mode, background: auto, styled: mode !== o.mode,
+          paths: mapToPaths(dk, w, h, mmPerPx, Object.assign({}, o, { mode }), layers) });
       });
     }
     // Pen colours the user picked: {from: detected colour, to: pen colour}.

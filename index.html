@@ -652,7 +652,9 @@
     if (!state.img) { draw(); return; }
     const widthMM = +$('width').value;
     const mmPerPx = DETAIL_MM_PER_PX[+$('detail').value];
-    let w = Math.max(16, Math.round(widthMM / mmPerPx));
+    // sample at least as fine as "High": coarser pixels merge lines that sit close together
+    // (the two circles of a tyre) into blotches. Detail still sets how much is simplified.
+    let w = Math.max(16, Math.round(widthMM / Math.min(mmPerPx, DETAIL_MM_PER_PX[4])));
     let h = Math.max(16, Math.round(w * aspect()));
     const scale = Math.min(1, 1400 / Math.max(w, h));
     w = Math.round(w * scale); h = Math.round(h * scale);
@@ -669,7 +671,7 @@
       regions: state.painted ? regionsAt(w, h) : null,
       penStyles: state.penStyles.map(ps => ({ from: P.parseHex(ps.from), mode: ps.mode })),
       penColors: state.penColors.map(pc => ({ from: P.parseHex(pc.from), to: P.parseHex(pc.to) })),
-      darkness: +$('darkness').value, spacing: +$('spacing').value, lineWidth: +$('lineWidth').value
+      darkness: +$('darkness').value, spacing: +$('spacing').value, lineWidth: +$('lineWidth').value, detailMM: mmPerPx
     });
     const g = P.toGcode(r.pens, r.widthMM, r.heightMM, machine(), state.name);
     stop();
@@ -802,7 +804,7 @@
         `<small>${short(st.perPen[i].seconds)} · ${st.perPen[i].strokes.toLocaleString()} strokes</small>${styleSel(pen)}</li>`).join('') +
         (res.skipped || []).map(pen =>
         `<li class="off"><input type="color" class="sw" value="${pen.hex}" data-from="${pen.detectedHex}" disabled>` +
-        `<b>${pen.name}</b><small>not drawn</small>${styleSel(pen)}</li>`).join('');
+        `<b>${pen.name}</b><small>${pen.background ? 'background, not drawn' : 'not drawn'}</small>${styleSel(pen)}</li>`).join('');
       $('pickHint').hidden = false;
       $('autoColors').hidden = !state.penColors.length;
     } else {
